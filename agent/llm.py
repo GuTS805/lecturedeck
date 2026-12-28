@@ -1,33 +1,54 @@
-"""Gemini through its connector, asked for JSON that follows a schema."""
+"""Gemini through its connector, asked for JSON that follows a schema.
+
+A busy model answers 503, or does not answer for a minute. So requests are hedged:
+if the first model has not replied after a while, the next one starts as well, and
+the first good reply wins.
+"""
 import json
 import logging
 import os
+import queue
+import threading
 
 from .gateway import GatewayError
 
 log = logging.getLogger("lecturedeck.llm")
 
-# Tried in this order. A busy model answers 503 or not at all, so the next one takes over.
 MODELS = os.environ.get("GEMINI_MODELS", "gemini-4-hydrogen,gemini-helium,gemini-3.5-flash-lite").split(",")
 # The models' own default is "high", which risks the gateway's 120 second timeout.
 THINKING = os.environ.get("GEMINI_THINKING", "MEDIUM")
-TIMEOUT, ROUNDS = 75, 2
+TIMEOUT, HEDGE_AFTER, ROUNDS = 100, 25, 3
 
 
 def generate(gateway, body):
     for attempt in range(ROUNDS):
-        for model in MODELS:
+        replies, waiting, left = queue.Queue(), 0, list(MODELS)
+
+        def ask(model):
             try:
-                reply = gateway.request("POST", "gemini", f"/v1beta/models/{model}:generateContent",
-                                        json=body, retries=0, timeout=TIMEOUT).json()
+                replies.put((model, gateway.request("POST", "gemini", f"/v1beta/models/{model}:generateContent",
+                                                    json=body, retries=0, timeout=TIMEOUT).json(), None))
+            except Exception as e:
+                replies.put((model, None, e))
+
+        while left or waiting:
+            if left:
+                threading.Thread(target=ask, args=(left.pop(0),), daemon=True).start()
+                waiting += 1
+            try:
+                model, reply, error = replies.get(timeout=HEDGE_AFTER if left else TIMEOUT + 30)
+            except queue.Empty:
+                if left:
+                    continue
+                break
+            waiting -= 1
+            if reply is not None:
                 log.info("answered by %s", model)
                 return reply
-            except GatewayError as e:
-                error = e
-                log.warning("%s did not answer: %s", model, " ".join(str(e).split())[:160])
+            log.warning("%s did not answer: %s", model, " ".join(str(error).split())[:140])
         if attempt + 1 < ROUNDS:
-            gateway.sleep(15)
-    raise error
+            gateway.sleep(20 * (attempt + 1))
+    raise GatewayError("Every Gemini model is busy")
 
 
 def ask_json(gateway, prompt, schema):

@@ -7,3 +7,4 @@ work/
 state.db*
 *.apkg
 .env
+uploads/

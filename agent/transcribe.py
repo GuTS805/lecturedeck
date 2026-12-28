@@ -4,6 +4,7 @@ import math
 import os
 
 from . import audio
+from .errors import CannotUse
 from .transcript import Segment, Word, number
 
 MAX_BODY = 30 * 1024 * 1024     # the gateway accepts 32 MB
@@ -52,5 +53,5 @@ def transcribe(gateway, opus, work):
             tmp.replace(saved)
         segments += parse(json.loads(saved.read_text(encoding="utf-8")), offset)
     if not segments:
-        raise RuntimeError("Deepgram found no speech in this recording")
+        raise CannotUse("We could not hear any speech in this recording.")
     return number(segments)

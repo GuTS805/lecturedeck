@@ -22,7 +22,7 @@ else   # Sprites 1
 fi
 
 for _ in $(seq 30); do
-  if curl -fsS http://localhost:8080/health; then echo; echo "LectureDeck is running."; exit 0; fi
+  if curl -fsS http://localhost:8080/api/health; then echo; echo "LectureDeck is running."; exit 0; fi
   sleep 1
 done
 echo "The service did not answer on port 8080. See: sprite-env service logs lecturedeck" >&2

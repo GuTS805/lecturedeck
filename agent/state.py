@@ -1,44 +1,86 @@
-"""One SQLite row per lecture version, so a restart knows what is done."""
+"""Every lecture is one job in SQLite, whether it came from Box or from the web page."""
+import secrets
 import sqlite3
+import threading
 import time
 
-STEPS = ("new", "downloaded", "transcribed", "carded", "packaged", "uploaded")
-MAX_ATTEMPTS = 3
+# uploading -> queued -> working -> ready, or failed. A restart puts working jobs back in the queue.
+COLUMNS = {
+    "id": "TEXT PRIMARY KEY", "source": "TEXT", "owner": "TEXT DEFAULT ''", "title": "TEXT", "course": "TEXT DEFAULT ''",
+    "name": "TEXT", "size": "INTEGER DEFAULT 0", "sha1": "TEXT DEFAULT ''", "box_id": "TEXT DEFAULT ''",
+    "status": "TEXT", "step": "TEXT DEFAULT ''", "part": "INTEGER DEFAULT 0", "parts": "INTEGER DEFAULT 0",
+    "error": "TEXT DEFAULT ''", "seconds": "REAL DEFAULT 0", "cards": "INTEGER DEFAULT 0",
+    "rejected": "INTEGER DEFAULT 0", "archived": "INTEGER DEFAULT 0", "created": "REAL", "updated": "REAL"}
 
 
 class State:
     def __init__(self, path):
+        self.lock = threading.RLock()
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
-        with self.db:
-            self.db.execute("""CREATE TABLE IF NOT EXISTS files (
-                file_id TEXT, sha1 TEXT, course TEXT, name TEXT, status TEXT, error TEXT DEFAULT '',
-                attempts INTEGER DEFAULT 0, deck_file_id TEXT DEFAULT '', cards INTEGER DEFAULT 0,
-                rejected INTEGER DEFAULT 0, updated REAL, PRIMARY KEY (file_id, sha1))""")
+        fresh = not self._all("SELECT 1 FROM sqlite_master WHERE name='jobs'")
+        self._run(f"CREATE TABLE IF NOT EXISTS jobs ({', '.join(f'{k} {v}' for k, v in COLUMNS.items())})")
+        if fresh and self._all("SELECT 1 FROM sqlite_master WHERE name='files'"):
+            # The first version kept Box lectures in "files". Carry them over so nothing is paid for twice.
+            for r in self._all("SELECT * FROM files WHERE status='uploaded'"):
+                self.create("box", r["name"], course=r["course"], title=r["name"], sha1=r["sha1"], box_id=r["file_id"],
+                            status="ready", archived=1, cards=r["cards"], rejected=r["rejected"])
+        self._run("UPDATE jobs SET status='queued' WHERE status='working'")
 
-    def should_process(self, f):
-        """New content only, and at most MAX_ATTEMPTS tries for one that fails."""
-        if self.db.execute("SELECT 1 FROM files WHERE sha1=? AND status='uploaded'", (f.sha1,)).fetchone():
-            return False
-        row = self.db.execute("SELECT attempts FROM files WHERE file_id=? AND sha1=?", (f.id, f.sha1)).fetchone()
-        return row is None or row["attempts"] < MAX_ATTEMPTS
+    def _run(self, sql, args=()):
+        with self.lock, self.db:
+            return self.db.execute(sql, args).rowcount
 
-    def start(self, f):
-        with self.db:
-            self.db.execute("INSERT OR IGNORE INTO files (file_id, sha1, status) VALUES (?, ?, 'new')", (f.id, f.sha1))
-        self.set(f, course=f.course, name=f.name, status="new", error="")
-        with self.db:
-            self.db.execute("UPDATE files SET attempts=attempts+1 WHERE file_id=? AND sha1=?", (f.id, f.sha1))
+    def _all(self, sql, args=()):
+        with self.lock:
+            return [dict(r) for r in self.db.execute(sql, args).fetchall()]
 
-    def set(self, f, **values):
+    def create(self, source, name, **values):
+        now = time.time()
+        row = {"id": secrets.token_urlsafe(12), "source": source, "name": name, "created": now, "updated": now, **values}
+        self._run(f"INSERT INTO jobs ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
+        return self.get(row["id"])
+
+    def get(self, job_id):
+        rows = self._all("SELECT * FROM jobs WHERE id=?", (job_id,))
+        return rows[0] if rows else None
+
+    def set(self, job_id, **values):
         values["updated"] = time.time()
-        names = ", ".join(f"{k}=?" for k in values)
-        with self.db:
-            self.db.execute(f"UPDATE files SET {names} WHERE file_id=? AND sha1=?", (*values.values(), f.id, f.sha1))
+        self._run(f"UPDATE jobs SET {', '.join(f'{k}=?' for k in values)} WHERE id=?", (*values.values(), job_id))
+
+    def next_part(self, job_id):
+        self._run("UPDATE jobs SET part=part+1, updated=? WHERE id=?", (time.time(), job_id))
+
+    def queued(self):
+        return self._all("SELECT * FROM jobs WHERE status='queued' ORDER BY created")
+
+    def unarchived(self):
+        return self._all("SELECT * FROM jobs WHERE status='ready' AND archived=0 ORDER BY created")
+
+    def knows_box_file(self, f):
+        return bool(self._all("SELECT 1 FROM jobs WHERE source='box' AND sha1=?", (f.sha1,)))
 
     def retry_failed(self):
-        with self.db:
-            self.db.execute("UPDATE files SET attempts=0 WHERE status='failed'")
+        return self._run("UPDATE jobs SET status='queued', error='' WHERE status='failed' AND source='box'")
 
-    def rows(self):
-        return [dict(r) for r in self.db.execute("SELECT * FROM files ORDER BY updated DESC LIMIT 50")]
+    def of_owner(self, owner):
+        return self._all("SELECT * FROM jobs WHERE owner=? AND source='web' AND status!='uploading' "
+                         "ORDER BY created DESC LIMIT 50", (owner,))
+
+    def used_today(self, owner=None):
+        """Seconds of audio accepted from the web page in the last 24 hours."""
+        sql = "SELECT COALESCE(SUM(seconds), 0) AS s FROM jobs WHERE source='web' AND status!='uploading' AND created>?"
+        args = [time.time() - 86400]
+        if owner is not None:
+            sql, args = sql + " AND owner=?", [*args, owner]
+        return self._all(sql, args)[0]["s"]
+
+    def drop_stale_uploads(self):
+        old = self._all("SELECT id FROM jobs WHERE status='uploading' AND updated<?", (time.time() - 86400,))
+        for r in old:
+            self._run("DELETE FROM jobs WHERE id=?", (r["id"],))
+        return [r["id"] for r in old]
+
+    def recent(self):
+        return self._all("SELECT * FROM jobs ORDER BY updated DESC LIMIT 50")

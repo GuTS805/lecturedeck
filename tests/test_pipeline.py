@@ -2,8 +2,10 @@
 import hashlib
 import json
 import re
+import sqlite3
 import subprocess
 import threading
+import time
 import zipfile
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,8 +14,8 @@ import pytest
 
 from agent.box import Box
 from agent.gateway import Gateway, GatewayError
-from agent.main import Agent
 from agent.pipeline import Pipeline
+from agent.scheduler import Scheduler
 from agent.state import State
 from conftest import FIXTURES, raw
 
@@ -21,6 +23,7 @@ from conftest import FIXTURES, raw
 class Fake:
     def __init__(self, reply):
         self.reply, self.calls, self.fail_upload, self.auth_seen, self.busy_models = reply, [], False, False, ()
+        self.slow_model = None
         self.nodes = {"0": {"id": "0", "type": "folder", "name": "root", "parent": None}}
         fake = self
 
@@ -65,6 +68,8 @@ class Fake:
             assert body[:4] == b"OggS"
             return self.reply,
         if path.startswith("/gemini"):
+            if self.slow_model and self.slow_model in path:
+                time.sleep(5)
             if any(m in path for m in self.busy_models):
                 return {"error": "high demand"}, 503
             cards = [raw(), raw(quote="this sentence was never spoken by anybody at all"),
@@ -99,12 +104,25 @@ class Fake:
         return {"error": path}, 404
 
 
+class Agent(Scheduler):
+    """The real scheduler, with its queue worked through in the test's own thread."""
+
+    def round(self):
+        self.scan()
+        done = 0
+        while not self.queue.empty():
+            job_id = self.queue.get()
+            self.process(job_id)
+            self.inside.discard(job_id)
+            done += self.state.get(job_id)["status"] == "ready"
+        return done
+
+
 @pytest.fixture
 def world(tmp_path, reply):
     fake = Fake(reply)
     gw = Gateway(base=fake.base, sleep=lambda s: None)
-    pipe = Pipeline(gw, Box(gw), State(tmp_path / "state.db"), tmp_path / "work")
-    pipe.folders
+    pipe = Pipeline(gw, Box(gw), State(tmp_path / "state.db"), tmp_path)
     course = fake.add(pipe.folders["Inbox"], "OS")
     yield fake, pipe, Agent(pipe), course
     fake.server.shutdown()
@@ -118,11 +136,15 @@ def recording(tmp_path, freq=440):
     return out.read_bytes()
 
 
+def paid(fake, service):
+    return sum(c.startswith("/" + service) for c in fake.calls)
+
+
 def test_recording_to_deck_and_versions(world, tmp_path):
     fake, pipe, agent, course = world
     fid = fake.add(course, "L07.m4a", recording(tmp_path))
     fake.add(course, "photo.jpg", b"not a lecture")
-    assert agent.scan() == 1
+    assert agent.round() == 1
     node = fake.path("LectureDeck", "Decks", "OS", "L07.apkg")
     (tmp_path / "d.apkg").write_bytes(node["data"])
     with zipfile.ZipFile(tmp_path / "d.apkg") as z:
@@ -130,43 +152,57 @@ def test_recording_to_deck_and_versions(world, tmp_path):
         assert len(media) == 2 and all(len(z.read(k)) > 20_000 for k in media)
     assert "**00:0" in fake.path("LectureDeck", "Transcripts", "OS", "L07.transcript.md")["data"].decode()
     assert "quote not in transcript" in fake.path("LectureDeck", "Transcripts", "OS", "L07.report.md")["data"].decode()
-    row = pipe.state.rows()[0]
-    assert (row["status"], row["cards"], row["rejected"]) == ("uploaded", 2, 1)
+    job = pipe.state.recent()[0]
+    assert (job["status"], job["cards"], job["rejected"], job["archived"]) == ("ready", 2, 1, 1)
     assert not fake.auth_seen
 
-    assert agent.scan() == 0                          # same sha1: nothing to do
+    assert agent.round() == 0                          # same recording: nothing to do
     fake.nodes[fid]["data"] = recording(tmp_path, 880)
-    assert agent.scan() == 1                          # new content: a new version of the same deck
+    assert agent.round() == 1                          # new recording: a new version of the same deck
     assert node["versions"] == 2
 
 
-def test_resume_does_not_pay_twice(world, tmp_path):
+def test_box_failure_does_not_hold_back_the_deck_or_cost_twice(world, tmp_path):
     fake, pipe, agent, course = world
     fake.add(course, "L08.m4a", recording(tmp_path))
     fake.fail_upload = True
-    assert agent.scan() == 0
-    assert pipe.state.rows()[0]["status"] == "failed" and "503" in pipe.state.rows()[0]["error"]
+    assert agent.round() == 1
+    assert pipe.state.recent()[0]["archived"] == 0
     fake.fail_upload = False
-    assert agent.scan() == 1
-    assert sum(c.startswith("/deepgram") for c in fake.calls) == 1
-    assert sum(c.startswith("/gemini") for c in fake.calls) == 1
+    agent.round()
+    assert pipe.state.recent()[0]["archived"] == 1
+    assert (paid(fake, "deepgram"), paid(fake, "gemini")) == (1, 1)
 
 
-def test_gives_up_after_three_tries_until_asked(world):
+def test_crash_continues_from_the_last_step(world, tmp_path):
+    fake, pipe, agent, course = world
+    fake.add(course, "L11.m4a", recording(tmp_path))
+    fake.busy_models = ("gemini",)
+    assert agent.round() == 0
+    job = pipe.state.recent()[0]
+    assert job["status"] == "failed" and "busy" in job["error"]
+    pipe.state.set(job["id"], status="working")        # as if the machine had stopped in the middle
+    pipe.state.db.close()
+    pipe.state = agent.state = State(tmp_path / "state.db")
+    fake.busy_models = ()
+    assert agent.round() == 1
+    assert paid(fake, "deepgram") == 1
+
+
+def test_unusable_file_is_not_tried_again(world):
     fake, pipe, agent, course = world
     fake.add(course, "scan.txt", b"too little text")
-    for _ in range(5):
-        assert agent.scan() == 0
-    assert pipe.state.rows()[0]["attempts"] == 3
-    pipe.state.retry_failed()
-    agent.scan()
-    assert pipe.state.rows()[0]["attempts"] == 1
+    for _ in range(3):
+        assert agent.round() == 0
+    job = pipe.state.recent()[0]
+    assert job["status"] == "failed" and job["error"].startswith("We found almost no text")
+    assert paid(fake, "gemini") == 0
 
 
 def test_notes_become_a_deck_without_audio(world):
     fake, pipe, agent, course = world
     fake.add(course, "L07.txt", (FIXTURES / "notes_sample.txt").read_bytes())
-    assert agent.scan() == 1
+    assert agent.round() == 1
     assert fake.path("LectureDeck", "Decks", "OS", "L07-notes.apkg")
 
 
@@ -182,8 +218,8 @@ def test_long_recording_and_large_file_go_in_parts(world, tmp_path, monkeypatch)
     monkeypatch.setattr("agent.box.PART", 100_000)
     data = recording(tmp_path)
     fake.add(course, "L09.m4a", data)
-    assert agent.scan() == 1
-    assert sum(c.startswith("/deepgram") for c in fake.calls) == 2
+    assert agent.round() == 1
+    assert paid(fake, "deepgram") == 2
     assert sum(c.startswith("/box/conn_box/2.0/files/") for c in fake.calls) == -(-len(data) // 100_000) > 1
     text = fake.path("LectureDeck", "Transcripts", "OS", "L09.transcript.md")["data"].decode()
     assert "**00:01** Good" in text and "**00:21** Good" in text      # second part is shifted by 20 s
@@ -193,6 +229,28 @@ def test_busy_model_is_replaced_by_the_next(world):
     fake, pipe, agent, course = world
     fake.busy_models = ("gemini-4-hydrogen",)
     fake.add(course, "L10.txt", (FIXTURES / "notes_sample.txt").read_bytes())
-    assert agent.scan() == 1
+    assert agent.round() == 1
     assert [c.split("/")[-1] for c in fake.calls if c.startswith("/gemini")] == [
         "gemini-4-hydrogen:generateContent", "gemini-helium:generateContent"]
+
+
+def test_silent_model_is_overtaken(world, monkeypatch):
+    fake, pipe, agent, course = world
+    monkeypatch.setattr("agent.llm.HEDGE_AFTER", 0.2)
+    fake.slow_model = "gemini-4-hydrogen"
+    fake.add(course, "L12.txt", (FIXTURES / "notes_sample.txt").read_bytes())
+    began = time.time()
+    assert agent.round() == 1
+    assert time.time() - began < 3
+
+
+def test_lectures_from_the_first_version_are_carried_over(tmp_path):
+    db = sqlite3.connect(tmp_path / "old.db")
+    db.execute("CREATE TABLE files (file_id, sha1, course, name, status, cards, rejected)")
+    db.execute("INSERT INTO files VALUES ('9', 'abc', 'OS', 'L1.m4a', 'uploaded', 5, 1)")
+    db.commit()
+    db.close()
+    for _ in range(2):
+        state = State(tmp_path / "old.db")
+        assert [(j["name"], j["status"], j["archived"]) for j in state.recent()] == [("L1.m4a", "ready", 1)]
+        state.db.close()

@@ -50,3 +50,17 @@ def clip(src, dest, start, end, total):
     a, b = clip_window(start, end, total)
     _ffmpeg("-ss", f"{a:.3f}", "-i", src, "-t", f"{b - a:.3f}", "-ac", 1, "-ar", 22050,
             "-c:a", "libmp3lame", "-b:a", "48k", dest)
+
+
+def speech_seconds(path):
+    """Length of a file that must have a sound track. Raises when it has none."""
+    kind = _run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_type",
+                 "-of", "default=nw=1:nk=1", str(path)]).strip()
+    if not kind.startswith("audio"):
+        raise RuntimeError("no sound track")
+    try:
+        return duration(path)
+    except ValueError:      # recordings made in a browser often have no length in the header
+        out = _run(["ffmpeg", "-hide_banner", "-nostats", "-loglevel", "error", "-progress", "-", "-i", str(path),
+                    "-vn", "-f", "null", "-"])
+        return int([x for x in out.splitlines() if x.startswith("out_time_us=")][-1].split("=")[1]) / 1e6

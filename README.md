@@ -1,80 +1,94 @@
 # LectureDeck
 
-Drop a lecture recording into a Box folder. A few minutes later there is an Anki deck next to it.
+Turn a lecture into flashcards that play your lecturer's own voice.
+
+Open the page, choose a recording or your notes, and study the cards right there or take them to Anki. No account and nothing to install.
 
 LectureDeck is an agent on a [Fly.io Sprite](https://fly.io/sprites), built for Fly.io Hack-mas 2026 by an AnkiDroid contributor.
 
-- **Hear the lecturer on every card.** The back of a card has the exact quote, its time in the recording, and a 10 to 15 second clip.
+- **Hear it again.** Each card from a recording has the exact quote, its time, and a 10 to 15 second clip.
 - **No quote, no card.** The agent looks for each card's quote in the transcript and throws the card away if it is not there.
 - **Hindi and English in one sentence are fine.** Deepgram transcribes mixed speech.
 - **No API keys on the Sprite.** Box, Deepgram and Gemini are all called through Sprites connectors.
-- **Better cards, same history.** Import a newer deck of the same recording and Anki updates matching cards instead of adding copies.
+- **Two ways in.** Use the web page, or drop files into a Box folder and find the decks in Box.
 
-## How it works
-
-```
-Box Inbox  ->  ffmpeg    ->  Deepgram    ->  Gemini  ->  quote check  ->  clips + .apkg  ->  Box Decks
-recording      compress      word times      cards       in code          on the Sprite
-```
+## System design
 
 ```
-LectureDeck/
-  Inbox/OS/L07-deadlocks.m4a                      you add this (the subfolder is the course)
-  Decks/OS/L07-deadlocks.apkg                     import this into Anki or AnkiDroid
-  Transcripts/OS/L07-deadlocks.transcript.md      the full text with times
-  Transcripts/OS/L07-deadlocks.report.md          what was rejected, and why
+ Browser ── upload in 4 MB parts ──┐
+                                   ├─> job store ─> queue ─> 2 workers ─> deck ready ─> study or download
+ Box Inbox ── checked on a timer ──┘   (SQLite)                 │                  └─> copy to Box
+                                                                │
+        ffmpeg ─> Deepgram ─> Gemini, up to 4 parts at once ─> quote check ─> clips
+                          every outside call goes through the Sprites gateway, which holds the keys
 ```
 
-Recordings: mp3, m4a, mp4, wav, ogg, opus, aac, webm. Notes: pdf, txt, md. A notes deck has no clips, and its name ends in `-notes`.
+| Problem | What the design does |
+| --- | --- |
+| The connection drops during a long upload | Parts are sent in order and the server says how much it has, so the upload goes on from there |
+| The machine stops in the middle | Each step's result is on disk and each job is in SQLite. Work goes on from the last finished step |
+| Two people add the same recording | Results are stored by the recording's hash. It is transcribed and paid for once |
+| An AI model is busy or silent | Requests are hedged: after 25 seconds, or at once on an error, the next model starts too, and the first good reply wins |
+| Box is down | The person gets the deck anyway. The copy to Box is tried again on the next scan |
+| Long lectures are slow | Parts of the lecture are written at the same time |
+| An open page could run up a bill | Daily limits in hours of audio, per browser and in total |
+| Lectures are personal | A random cookie marks the browser. Anyone else gets "not found", even with the link |
+| Card text comes from an AI | It is only ever added to the page as text, and a content security policy blocks foreign scripts |
+| An idle machine costs money | The Sprite sleeps. It takes a keep-awake lease only while there is work, and a schedule wakes it to check Box |
+| Status and control pages | They are on a second port that is not reachable from the web |
 
-Every step is saved on the Sprite's disk. After a crash the agent continues from the last finished step, so it does not pay for the same transcription twice.
+```
+agent/
+  web.py         pages and API for the browser
+  scheduler.py   queue, workers, retries, keep-awake lease, Box timer
+  pipeline.py    the steps for one lecture
+  state.py       job store
+  transcribe.py  cards.py  deck.py  audio.py  notes.py  llm.py  box.py  gateway.py
+site/            the web app, plain HTML, CSS and JavaScript
+prompts/cards.md
+```
 
-## Set up
+## Set up your own
 
-1. In the Fly.io dashboard open **Sprites → Connectors**. Add **Box**, **Deepgram** and **Google Gemini**, and give your Sprite access to each.
-2. Create a Sprite, open a shell in it, clone this repo and run the setup:
+1. In the Fly.io dashboard open **Sandboxes → Connectors**. Add **Box**, **Deepgram** and **Google Gemini**. In each, set the name prefix to `lecturedeck` and save.
+2. Create a Sprite, copy this repo into it and run the setup. It tests all three connectors, creates the Box folders and starts the service. If a connector fails, it stops and says which one.
 
    ```bash
-   fly sprites create -o ORG lecturedeck
-   # inside the Sprite, in the repo folder:
-   bash scripts/setup_sprite.sh
+   fly sprites create -o ORG lecturedeck --skip-console
+   git archive HEAD | fly sprites exec -o ORG -s lecturedeck --stdin -- sh -c 'mkdir -p ~/lecturedeck && tar -xf - -C ~/lecturedeck'
+   fly sprites exec -o ORG -s lecturedeck --timeout 9m -- bash lecturedeck/scripts/setup_sprite.sh
    ```
-
-   The setup tests all three connectors, creates the Box folders and starts the service. If a connector fails, it stops and says which one.
-3. A Sprite sleeps when idle. Let it look for new lectures every five minutes, from your own machine:
+3. Let the sleeping Sprite look into Box every five minutes:
 
    ```bash
    fly sprites automations create -o ORG lecturedeck scan --cron '*/5 * * * *' --timezone UTC \
-     --exec -- curl -fsS http://localhost:8080/scan
+     --exec -- curl -fsS http://localhost:8081/scan
    ```
 
-   The agent holds the Sprite awake only while it has work.
+**The Box way:** put a file in `LectureDeck/Inbox/OS/`. The deck appears in `LectureDeck/Decks/OS/`, and the transcript and a report of rejected cards in `LectureDeck/Transcripts/OS/`. Lectures from the web page are copied to `Web uploads`, `Decks/Web` and `Transcripts/Web`.
 
-| Address | What it does |
-| --- | --- |
-| `/` | The demo page in `site/`, with a real deck. Fill it from another deck with `scripts/build_site.py` |
-| `/health` | Status of the latest lectures |
-| `/scan` | Look in Box now. `/scan?retry=1` also retries lectures that failed three times |
+**Inside the Sprite:** `curl localhost:8081/status` lists all jobs. `curl localhost:8081/scan?retry=1` also retries failed Box lectures.
 
 | Variable | Default |
 | --- | --- |
+| `VISITOR_HOURS_PER_DAY`, `TOTAL_HOURS_PER_DAY` | `4`, `12` hours of audio |
+| `MAX_LECTURE_HOURS`, `MAX_UPLOAD_MB` | `3`, `1500` |
 | `DEEPGRAM_LANGUAGE` | `multi` (use `hi` for Hindi only) |
-| `GEMINI_MODELS` | `gemini-4-hydrogen,gemini-helium,gemini-3.5-flash-lite`, tried in this order |
+| `GEMINI_MODELS` | `gemini-4-hydrogen,gemini-helium,gemini-3.5-flash-lite`, in this order |
 | `GEMINI_THINKING` | `MEDIUM` |
 | `POLL_SECONDS` | `60`, while the Sprite is awake |
-| `BOX_API_PREFIX`, `BOX_UPLOAD_PREFIX` | `/2.0`, `/upload` |
 
 ## Limits
 
-- The quote check shows where a card comes from. It does not prove the card is right, so listen to the clip when something looks odd.
-- Scanned PDFs do not work, because there is no OCR.
-- The Box connector accepts uploads up to 50 MiB.
+- The quote check shows where a card comes from. It does not prove the card is right, so play the clip when something looks odd.
+- Photos and scanned PDFs do not work, because there is no OCR.
+- Clearing the browser's cookies loses access to lectures added there.
+- The Box connector cannot delete files, so removing a stored lecture is done in Box by hand.
 - Box access expires after 60 days without use. Reconnect Box in the dashboard.
-- If you replace a recording with a new one, its cards are new cards.
 
-## Demo lecture
+## Sample lecture
 
-The cards and clips in `site/` come from [MIT OpenCourseWare 6.006, Spring 2020](https://ocw.mit.edu/6-006S20), Lecture 2, by Erik Demaine, Jason Ku and Justin Solomon. They were cut and adapted here, and stay under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+The cards and clips in `site/` come from [MIT OpenCourseWare 6.006, Spring 2020](https://ocw.mit.edu/6-006S20), Lecture 2, by Erik Demaine, Jason Ku and Justin Solomon. They were cut and adapted here, and stay under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). `scripts/build_site.py` fills the sample from another deck.
 
 ## Tests
 
@@ -83,4 +97,4 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The tests need ffmpeg but no network. They run the whole agent against a local stand-in for the connector gateway.
+The tests need ffmpeg but no network. They run the whole agent and the web app against a local stand-in for the connector gateway.
