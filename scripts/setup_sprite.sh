@@ -16,6 +16,7 @@ python3 -m venv .venv
 if sprite-env service --help >/dev/null 2>&1; then
   sprite-env service register lecturedeck --port 8080 --protocol http --restart always \
     -- /bin/sh -c "cd '$PWD' && exec .venv/bin/python -u -m agent.main"
+  sprite-env service restart lecturedeck >/dev/null      # pick up new code when run again
 else   # Sprites 1
   sprite-env services create lecturedeck --cmd /bin/sh \
     --args "-c,cd '$PWD' && exec .venv/bin/python -u -m agent.main" --http-port 8080
