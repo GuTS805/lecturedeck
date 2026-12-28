@@ -73,13 +73,14 @@ class Gateway:
             except requests.RequestException as e:
                 if last:
                     raise GatewayError(f"{provider} {method} {path}: {type(e).__name__}") from e
-                wait = 2 ** (attempt + 1)
+                wait, why = 2 ** (attempt + 1), type(e).__name__
             else:
                 if r.ok or r.status_code in ok:
                     return r
                 if last or r.status_code not in RETRY_STATUS:
                     raise GatewayError(f"{provider} {method} {path}: HTTP {r.status_code}: {r.text[:300]}")
                 after = r.headers.get("Retry-After", "")
+                why = f"HTTP {r.status_code}"
                 wait = min(int(after), 60) if after.isdigit() else 4 * 2 ** attempt
-            log.warning("%s call failed, trying again in %ss", provider, wait)
+            log.warning("%s call failed (%s), trying again in %ss", provider, why, wait)
             self.sleep(wait)

@@ -3,8 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-sudo apt-get update -qq
-sudo apt-get install -y -qq ffmpeg python3-venv
+if ! command -v ffmpeg >/dev/null || ! python3 -c "import ensurepip" 2>/dev/null; then
+  sudo apt-get update -qq
+  sudo apt-get install -y -qq --no-install-recommends ffmpeg python3-venv
+fi
 python3 -m venv .venv
 .venv/bin/pip install -q -r requirements.txt
 

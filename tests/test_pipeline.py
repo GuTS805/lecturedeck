@@ -81,7 +81,7 @@ class Fake:
         if h.command == "GET" and (m := re.fullmatch(r"/2\.0/files/(\d+)/content", path)):
             a, b = map(int, re.findall(r"\d+", h.headers["Range"]))
             return self.nodes[m[1]]["data"][a:b + 1], 206
-        if m := re.fullmatch(r"/api/2\.0/files/(?:(\d+)/)?content", path):
+        if m := re.fullmatch(r"/upload/files/(?:(\d+)/)?content", path):
             if self.fail_upload:
                 return {"error": "down"}, 503
             msg = BytesParser().parsebytes(b"Content-Type: " + h.headers["Content-Type"].encode() + b"\r\n\r\n" + body)

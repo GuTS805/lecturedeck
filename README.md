@@ -61,7 +61,7 @@ Every step is saved on the Sprite's disk. After a crash the agent continues from
 | `GEMINI_MODEL` | `gemini-helium` |
 | `GEMINI_THINKING` | `MEDIUM` |
 | `POLL_SECONDS` | `60`, while the Sprite is awake |
-| `BOX_API_PREFIX`, `BOX_UPLOAD_PREFIX` | `/2.0`, `/api/2.0` |
+| `BOX_API_PREFIX`, `BOX_UPLOAD_PREFIX` | `/2.0`, `/upload` |
 
 ## Limits
 

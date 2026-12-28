@@ -7,7 +7,7 @@ from dataclasses import dataclass
 # Paths are appended to the Box connector's gateway URL. If the connector's
 # "API Usage" example shows other prefixes, set these variables, no code change needed.
 API = os.environ.get("BOX_API_PREFIX", "/2.0")
-UPLOAD = os.environ.get("BOX_UPLOAD_PREFIX", "/api/2.0")
+UPLOAD = os.environ.get("BOX_UPLOAD_PREFIX", "/upload")
 PART = 32 * 1024 * 1024            # the gateway returns at most 64 MiB per response
 MAX_UPLOAD = 49 * 1024 * 1024      # the gateway accepts 50 MiB including multipart overhead
 
