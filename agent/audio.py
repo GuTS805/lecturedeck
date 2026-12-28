@@ -1,0 +1,52 @@
+"""ffmpeg work: compress a recording, split a long one, cut a clip for a card."""
+import subprocess
+
+MIN_CLIP, MAX_CLIP = 10.0, 15.0
+
+
+def _run(args):
+    r = subprocess.run(args, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL)
+    if r.returncode:
+        raise RuntimeError(f"{args[0]} failed: {r.stderr.strip()[-400:]}")
+    return r.stdout
+
+
+def _ffmpeg(*args):
+    _run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *map(str, args)])
+
+
+def duration(path):
+    return float(_run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                       "-of", "default=nw=1:nk=1", str(path)]).strip())
+
+
+def compress(src, dest):
+    """Mono 16 kHz Opus at 32 kbps: about 14 MB an hour."""
+    tmp = dest.with_name("tmp-" + dest.name)
+    _ffmpeg("-i", src, "-vn", "-map", "0:a:0", "-ac", 1, "-ar", 16000, "-c:a", "libopus", "-b:a", "32k", tmp)
+    tmp.replace(dest)
+
+
+def cut(src, dest, start, length):
+    _ffmpeg("-ss", f"{start:.3f}", "-i", src, "-t", f"{length:.3f}", "-c:a", "libopus", "-b:a", "32k", dest)
+
+
+def clip_window(start, end, total):
+    """10 to 15 seconds around the quote, kept inside the recording."""
+    a, b = start - 1.0, end + 1.0
+    if b - a < MIN_CLIP:
+        pad = (MIN_CLIP - (b - a)) / 2
+        a, b = a - pad, b + pad
+    b = min(b, a + MAX_CLIP)
+    if a < 0:
+        a, b = 0.0, b - a
+    if b > total:
+        a, b = max(0.0, a - (b - total)), total
+    return a, b
+
+
+def clip(src, dest, start, end, total):
+    """MP3, because every Anki client plays it."""
+    a, b = clip_window(start, end, total)
+    _ffmpeg("-ss", f"{a:.3f}", "-i", src, "-t", f"{b - a:.3f}", "-ac", 1, "-ar", 22050,
+            "-c:a", "libmp3lame", "-b:a", "48k", dest)

@@ -1,0 +1,5 @@
+genanki==0.13.1
+pydantic==2.14.4
+pypdf==7.4.2
+RapidFuzz==4.0.1
+requests==2.34.2
