@@ -16,7 +16,7 @@
 
 A 50 minute lecture is easy to record and hard to go back to. LectureDeck listens to it for you, writes the cards, and puts the matching few seconds of audio behind each one. There is no account to make and nothing to install.
 
-Built for [Fly.io Hack-mas 2026](https://fly.io/hackmas/) by an AnkiDroid contributor.
+Built for [Fly.io Hack-mas 2026](https://fly.io/hackmas/) by an active AnkiDroid contributor.
 
 ## How it works
 
