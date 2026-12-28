@@ -8,7 +8,7 @@
 
 ![Fly.io Sprites](https://img.shields.io/badge/Runs_on-Fly.io_Sprites-2456f6?style=flat-square) ![Box](https://img.shields.io/badge/Files-Box-2456f6?style=flat-square) ![Deepgram](https://img.shields.io/badge/Speech-Deepgram-2456f6?style=flat-square) ![Gemini](https://img.shields.io/badge/Cards-Gemini-2456f6?style=flat-square) ![Anki](https://img.shields.io/badge/Export-Anki-2456f6?style=flat-square)
 
-[How it works](#how-it-works) · [System design](#system-design) · [Set up your own](#set-up-your-own) · [Limits](#limits)
+**[Watch the demo (82 seconds)](docs/demo.mp4)** · [How it works](#how-it-works) · [System design](#system-design) · [Set up your own](#set-up-your-own) · [Limits](#limits)
 
 <img src="docs/hero.png" alt="LectureDeck on a computer, ready for a file, and on a phone, playing the clip behind a flashcard">
 
@@ -141,7 +141,7 @@ prompts/cards.md
 
 ## Sample lecture
 
-The sample cards and clips in `site/`, also seen in the pictures above, come from [MIT OpenCourseWare 6.006, Spring 2020](https://ocw.mit.edu/6-006S20), Lecture 2, by Erik Demaine, Jason Ku and Justin Solomon. They were cut and adapted here, and stay under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). `scripts/build_site.py` fills the sample from another deck.
+The sample cards and clips in `site/`, also used in the pictures and the demo video, come from [MIT OpenCourseWare 6.006, Spring 2020](https://ocw.mit.edu/6-006S20), Lecture 2, by Erik Demaine, Jason Ku and Justin Solomon. They were cut and adapted here, and stay under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), as does the video. Its narration is an AI voice. `scripts/build_site.py` fills the sample from another deck.
 
 ## Tests
 
