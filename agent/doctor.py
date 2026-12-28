@@ -50,7 +50,7 @@ def main():
             schema = {"type": "object", "required": ["ready"], "properties": {"ready": {"type": "boolean"}}}
             answer = llm.ask_json(gw, "Set ready to true.", schema)
             assert answer == {"ready": True}, f"unexpected answer {answer}"
-            return f"{llm.MODEL} follows the JSON schema"
+            return "a model follows the JSON schema"
 
         step("Box", box)
         step("Deepgram", deepgram)

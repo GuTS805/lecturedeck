@@ -58,7 +58,7 @@ Every step is saved on the Sprite's disk. After a crash the agent continues from
 | Variable | Default |
 | --- | --- |
 | `DEEPGRAM_LANGUAGE` | `multi` (use `hi` for Hindi only) |
-| `GEMINI_MODEL` | `gemini-helium` |
+| `GEMINI_MODELS` | `gemini-helium,gemini-4-hydrogen,gemini-3.5-flash-lite`, tried in this order |
 | `GEMINI_THINKING` | `MEDIUM` |
 | `POLL_SECONDS` | `60`, while the Sprite is awake |
 | `BOX_API_PREFIX`, `BOX_UPLOAD_PREFIX` | `/2.0`, `/upload` |

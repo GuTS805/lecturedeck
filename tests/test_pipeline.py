@@ -20,7 +20,7 @@ from conftest import FIXTURES, raw
 
 class Fake:
     def __init__(self, reply):
-        self.reply, self.calls, self.fail_upload, self.auth_seen = reply, [], False, False
+        self.reply, self.calls, self.fail_upload, self.auth_seen, self.busy_models = reply, [], False, False, ()
         self.nodes = {"0": {"id": "0", "type": "folder", "name": "root", "parent": None}}
         fake = self
 
@@ -65,6 +65,8 @@ class Fake:
             assert body[:4] == b"OggS"
             return self.reply,
         if path.startswith("/gemini"):
+            if any(m in path for m in self.busy_models):
+                return {"error": "high demand"}, 503
             cards = [raw(), raw(quote="this sentence was never spoken by anybody at all"),
                      raw(type="basic", text="", front="OS: what does banker's algorithm check?", back="A safe state.",
                          quote="grants a request only if the system stays in a safe state")]
@@ -185,3 +187,12 @@ def test_long_recording_and_large_file_go_in_parts(world, tmp_path, monkeypatch)
     assert sum(c.startswith("/box/conn_box/2.0/files/") for c in fake.calls) == -(-len(data) // 100_000) > 1
     text = fake.path("LectureDeck", "Transcripts", "OS", "L09.transcript.md")["data"].decode()
     assert "**00:01** Good" in text and "**00:21** Good" in text      # second part is shifted by 20 s
+
+
+def test_busy_model_is_replaced_by_the_next(world):
+    fake, pipe, agent, course = world
+    fake.busy_models = ("gemini-helium",)
+    fake.add(course, "L10.txt", (FIXTURES / "notes_sample.txt").read_bytes())
+    assert agent.scan() == 1
+    assert [c.split("/")[-1] for c in fake.calls if c.startswith("/gemini")] == [
+        "gemini-helium:generateContent", "gemini-4-hydrogen:generateContent"]
