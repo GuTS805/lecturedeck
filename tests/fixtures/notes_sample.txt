@@ -1,0 +1,4 @@
+Operating Systems, unit 3: deadlocks
+A deadlock is a state where each process in a set waits for a resource held by another process in the set.
+Mutual exclusion means that only one process can use a resource at a time.
+Banker's algorithm avoids deadlock by granting a request only if the system stays in a safe state.

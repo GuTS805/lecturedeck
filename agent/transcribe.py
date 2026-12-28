@@ -1,5 +1,6 @@
 """Deepgram speech to text, with a time for every word."""
 import json
+import math
 import os
 
 from . import audio
@@ -37,9 +38,10 @@ def transcribe(gateway, opus, work):
         parts = [(0.0, opus)]
     else:
         parts = []
-        for n in range(int(-(-total // CHUNK))):
+        count = math.ceil((total - 1) / CHUNK)      # a tail under a second joins the last part
+        for n in range(count):
             part = work / f"part{n}.ogg"
-            audio.cut(opus, part, n * CHUNK, CHUNK)
+            audio.cut(opus, part, n * CHUNK, CHUNK + (n == count - 1))
             parts.append((float(n * CHUNK), part))
     segments = []
     for n, (offset, part) in enumerate(parts):
