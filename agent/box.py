@@ -42,8 +42,13 @@ class Box:
             if found:
                 parent_id = found[0]["id"]
             else:
-                parent_id = self.gw.request("POST", "box", f"{API}/folders", retries=0,
-                                            json={"name": name, "parent": {"id": parent_id}}).json()["id"]
+                r = self.gw.request("POST", "box", f"{API}/folders", retries=0, ok=(409,),
+                                    json={"name": name, "parent": {"id": parent_id}})
+                made = r.json()
+                if r.status_code == 409:        # another lecture made it a moment ago
+                    made = made["context_info"]["conflicts"]
+                    made = made[0] if isinstance(made, list) else made
+                parent_id = made["id"]
         return parent_id
 
     def lectures(self, inbox_id, course=""):

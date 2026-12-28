@@ -23,13 +23,14 @@ PROMPT = Path(__file__).parent.parent / "prompts" / "cards.md"
 CHUNK_MINUTES, TAIL_MINUTES = 9, 3
 NOTES_WORDS_PER_MINUTE = 140      # lets notes use the same limits as speech
 MIN_PER_10, MAX_PER_10 = 6, 12
-MIN_QUOTE_SCORE, MIN_QUOTE_WORDS = 85, 3
+MIN_QUOTE_SCORE, MIN_QUOTE_WORDS = 85, 5
 MAX_QUESTION_WORDS, MAX_ANSWER_WORDS = 25, 15
 
 CLOZE = re.compile(r"\{\{c(\d+)::(.*?)\}\}(?!\})", re.S)
 MATH = re.compile(r"\\\(.*?\\\)|\\\[.*?\\\]", re.S)
 VAGUE = re.compile(
-    r"\b(this|the|today'?s|is) (slide|lecture|video|recording|diagram)\b"
+    r"\b(this|the|today'?s|is) (slide|lecture)\b|\b(this|today'?s) (video|recording|diagram)\b"
+    r"|\b(shown|seen|drawn|heard) (in|on) the (video|recording|diagram)\b"
     r"|\bas (mentioned|discussed|shown|explained|stated)\b"
     r"|\b(professor|lecturer|instructor|speaker|sir|ma'?am) (said|says|mentions|mentioned|explains|explained|ne)\b"
     r"|\baccording to the (professor|lecturer|instructor|speaker|lecture|transcript)\b", re.I)
@@ -206,6 +207,9 @@ def check(draft, haystack):
         raise Reject("question too long")
     if count_words(answer) > MAX_ANSWER_WORDS:
         raise Reject("answer too long")
+    said = normalize(answer)
+    if said and not MATH.search(answer) and f" {said} " in f" {normalize(shown)} ":
+        raise Reject("question gives away the answer")
     if VAGUE.search(f"{shown} {answer}"):
         raise Reject("needs the lecture to make sense")
     hits = haystack.find(draft.quote)
@@ -213,6 +217,12 @@ def check(draft, haystack):
     return Card(draft.type, question, answer, draft.extra.strip(), " ".join(w.text for _, w in hits),
                 label(type(segment)([first], segment.place)), first.start, hits[-1][1].end,
                 segment.index, draft.topic, draft.kind, draft.importance)
+
+
+def answer_is_in_quote(card):
+    """Only a hint for the report: a quote in Hindi, or in other words, can prove an English answer."""
+    return (card.type != "cloze" or bool(MATH.search(card.answer))
+            or fuzz.partial_ratio(normalize(card.answer), normalize(card.quote)) >= 80)
 
 
 def plain(card):

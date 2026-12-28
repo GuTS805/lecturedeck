@@ -25,7 +25,9 @@ def test_hindi_quote_matches(segments):
 
 @pytest.mark.parametrize("change, reason", [
     ({"quote": "Semaphores were invented by Dijkstra in the sixties"}, "quote not in transcript"),
-    ({"quote": "process"}, "quote too short"),
+    ({"quote": "only one process can"}, "quote too short"),
+    ({"text": "Deadlock: {{c1::Deadlock}} is when every process waits."}, "question gives away the answer"),
+    ({"text": "OS: what is {{c1::mutual exclusion}} in this lecture?"}, "needs the lecture to make sense"),
     ({"text": "No gap here at all."}, "cloze card without exactly one gap"),
     ({"text": "{{c1::Mutual}} and {{c2::exclusion}} are words."}, "cloze card without exactly one gap"),
     ({"text": "As mentioned, {{c1::mutual exclusion}} is needed."}, "needs the lecture to make sense"),
@@ -36,6 +38,16 @@ def test_hindi_quote_matches(segments):
 ])
 def test_bad_cards_are_rejected(segments, change, reason):
     assert reasons([raw(**change)], segments) == [reason]
+
+
+def test_a_lecture_about_video_keeps_its_cards(segments):
+    kept, _ = select([raw(text="Codecs: {{c1::Keyframes}} let the video start anywhere in the recording.")], segments)
+    assert len(kept) == 1
+
+
+def test_answer_missing_from_the_quote_is_only_marked(segments):
+    kept, _ = select([raw(), raw(text="OS: a {{c1::semaphore}} counts free resources.")], segments)
+    assert [cards.answer_is_in_quote(c) for c in kept] == [True, False]
 
 
 def test_non_dict_card_is_rejected(segments):
@@ -51,7 +63,7 @@ def test_duplicates_go_but_two_gaps_in_one_sentence_stay(segments):
 
 
 def test_limit_keeps_the_most_important(segments):
-    items = [raw(text=f"Topic {w}: the value is {{{{c1::{w}}}}}.", importance=i)
+    items = [raw(text=f"Topic {i}: the value is {{{{c1::{w}}}}}.", importance=i)
              for i, w in enumerate(["alpha", "bravo", "charlie", "delta"], 1)]
     kept, bad = select(items, segments)      # a very short part allows two cards
     assert [c.answer for c in kept] == ["charlie", "delta"]

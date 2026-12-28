@@ -1,6 +1,5 @@
 """Text from PDF, txt and md notes. Scanned PDFs are not supported (no OCR)."""
 from pypdf import PdfReader
-from pypdf.errors import PyPdfError
 
 from .errors import CannotUse
 from .transcript import Segment, Word, number
@@ -10,7 +9,7 @@ def read(path):
     if path.suffix.lower() == ".pdf":
         try:
             pages = [(f"p. {n}", p.extract_text() or "") for n, p in enumerate(PdfReader(path).pages, 1)]
-        except PyPdfError as e:
+        except Exception as e:      # a broken PDF can fail in many ways inside the library
             raise CannotUse("We could not open this PDF. It may be damaged or locked with a password.") from e
     else:
         pages = [("", path.read_text(encoding="utf-8-sig", errors="replace"))]

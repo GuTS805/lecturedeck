@@ -13,7 +13,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import PurePosixPath
 
-from . import audio, cards, deck, notes, transcribe
+from . import audio, cards, deck, limits, notes, transcribe
 from .box import BoxFile
 from .errors import CannotUse
 from .transcript import to_markdown
@@ -55,21 +55,26 @@ class Pipeline:
     def __init__(self, gateway, box, state, home, root="LectureDeck"):
         self.gw, self.box, self.state, self.home, self.root = gateway, box, state, home, root
         self._folders = None
-        self._locks, self._guard = {}, threading.Lock()
+        self._locks, self._guard, self._folders_lock = {}, threading.Lock(), threading.Lock()
 
     @property
     def folders(self):
-        if self._folders is None:
-            base = self.box.ensure_folder("0", self.root)
-            self._folders = {n: self.box.ensure_folder(base, n)
-                             for n in ("Inbox", "Decks", "Transcripts", "Web uploads")}
-        return self._folders
+        with self._folders_lock:
+            if self._folders is None:
+                base = self.box.ensure_folder("0", self.root)
+                self._folders = {n: self.box.ensure_folder(base, n)
+                                 for n in ("Inbox", "Decks", "Transcripts", "Web uploads")}
+            return self._folders
 
     def work(self, job):
         return self.home / "work" / job["sha1"]
 
     def upload_path(self, job):
         return self.home / "uploads" / (job["id"] + suffix(job["name"]))
+
+    def drop_upload(self, job):
+        self.upload_path(job).unlink(missing_ok=True)
+        self.state.delete(job["id"])
 
     def new_box_lectures(self):
         """Add a job for every lecture in the Box Inbox that has not been seen before."""
@@ -123,7 +128,7 @@ class Pipeline:
                 log.info("[%s] downloading %.1f MB from Box", job["name"], job["size"] / 1e6)
                 self.box.download(BoxFile(job["box_id"], job["name"], job["sha1"], job["size"], job["course"]), source)
             if opus:
-                audio.compress(source, opus)
+                self._compress(job, source, opus)
                 log.info("[%s] compressed to %.1f MB", job["name"], opus.stat().st_size / 1e6)
         self._step(job, "listen" if opus else "read")
         segments = transcribe.transcribe(self.gw, opus, work) if opus else notes.read(source)
@@ -131,6 +136,21 @@ class Pipeline:
         if opus:
             source.unlink(missing_ok=True)      # the small copy is enough from here on
         return segments, opus
+
+    def _compress(self, job, source, opus):
+        """A file can hold more sound than its header says, so what counts is the sound that was really there."""
+        if job["source"] != "web":
+            return audio.compress(source, opus)
+        most = limits.MAX_LECTURE_HOURS * 3600
+        audio.compress(source, opus, most + 60)
+        real = audio.duration(opus)
+        if real > job["seconds"] + 60:
+            self.state.set(job["id"], seconds=real)
+            why = (f"We can take at most {limits.MAX_LECTURE_HOURS:g} hours, and this recording is longer." if real > most
+                   else limits.refusal(self.state, job["owner"], job["address"], 0))
+            if why:
+                opus.unlink()
+                raise CannotUse(why)
 
     def _cards(self, job, segments, work):
         chunks = cards.chunk(segments)
@@ -170,30 +190,42 @@ class Pipeline:
         kept = [cards.Card(**c) for c in self.result(job)["cards"]]
         clips = [self.clip_path(job, c) if c.start is not None else None for c in kept]
         out = self.work(job) / f"deck-{secrets.token_hex(8)}.apkg"
-        deck.build(kept, clips, course=job["course"], stem=job["title"], sha1=job["sha1"], dest=out)
+        deck.build(kept, clips, course=job["course"], stem=job["title"], dest=out,
+                   source=job["box_id"] or job["sha1"])
         return out
 
     def archive(self, job):
-        """Put the deck, transcript and report in Box. The person does not have to wait for this."""
+        """Put the deck, transcript and report in Box. The person does not have to wait for this.
+
+        What Box has taken is written down, so another try sends only what is missing."""
         work, title = self.work(job), safe_name(job["title"])
-        web = job["source"] == "web"
+        web, boxed = job["source"] == "web", json.loads(job["boxed"])
         course = "Web" if web else job["course"]
+
+        def put(kind, folder, name, path):
+            if kind not in boxed:
+                self.box.upload(folder, name, path)
+                boxed.append(kind)
+                self.state.set(job["id"], boxed=json.dumps(boxed))
+
         if web:
             title += f" ({job['id'][:6]})"      # people pick the same titles
             opus = work / "audio.ogg"
             recording = opus if opus.exists() else self.upload_path(job)
-            self.box.upload(self.folders["Web uploads"], title + recording.suffix, recording)
+            put("source", self.folders["Web uploads"], title + recording.suffix, recording)
         report_file = work / f"report-{job['id']}.md"
         save(report_file, report(job, self.result(job)))
         texts = self.box.ensure_folder(self.folders["Transcripts"], course)
-        self.box.upload(texts, f"{title}.transcript.md", work / "transcript.md")
-        self.box.upload(texts, f"{title}.report.md", report_file)
+        put("transcript", texts, f"{title}.transcript.md", work / "transcript.md")
+        put("report", texts, f"{title}.report.md", report_file)
         apkg = self.build_deck(job)
         try:
-            self.box.upload(self.box.ensure_folder(self.folders["Decks"], course), f"{title}.apkg", apkg)
+            put("deck", self.box.ensure_folder(self.folders["Decks"], course), f"{title}.apkg", apkg)
         finally:
             apkg.unlink()
         self.state.set(job["id"], archived=1)
+        if web:
+            self.upload_path(job).unlink(missing_ok=True)
         log.info("[%s] deck, transcript and report are in Box", job["name"])
 
 
@@ -205,4 +237,8 @@ def report(job, result):
     if result["rejected"]:
         lines += ["## Rejected", ""] + [f"- {reason}: {' '.join(text.split()) or '(no text)'}"
                                         for reason, text in result["rejected"]]
+    loose = [c for c in map(lambda c: cards.Card(**c), result["cards"]) if not cards.answer_is_in_quote(c)]
+    if loose:
+        lines += ["", "## Kept, but look at these", "", "The answer is not in the quote word for word.", ""]
+        lines += [f"- {c.answer}: “{c.quote}”" for c in loose]
     return "\n".join(lines) + "\n"

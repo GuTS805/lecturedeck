@@ -6,7 +6,7 @@
 
 **Turn a lecture into flashcards that play your lecturer's own voice.**
 
-![Fly.io Sprites](https://img.shields.io/badge/Runs_on-Fly.io_Sprites-2456f6?style=flat-square) ![Box](https://img.shields.io/badge/Files-Box-2456f6?style=flat-square) ![Deepgram](https://img.shields.io/badge/Speech-Deepgram-2456f6?style=flat-square) ![Gemini](https://img.shields.io/badge/Cards-Gemini-2456f6?style=flat-square) ![Anki](https://img.shields.io/badge/Export-Anki-2456f6?style=flat-square)
+![Fly.io Sprites](https://img.shields.io/badge/Runs_on-Fly.io_Sprites-2456f6?style=flat-square) ![Box](https://img.shields.io/badge/Files-Box-2456f6?style=flat-square) ![Deepgram](https://img.shields.io/badge/Speech-Deepgram-2456f6?style=flat-square) ![Gemini](https://img.shields.io/badge/Cards-Gemini-2456f6?style=flat-square) [![tests](https://github.com/GuTS805/lecturedeck/actions/workflows/tests.yml/badge.svg)](https://github.com/GuTS805/lecturedeck/actions/workflows/tests.yml) ![Anki](https://img.shields.io/badge/Export-Anki-2456f6?style=flat-square)
 
 **[Watch the demo (82 seconds)](docs/demo.mp4)** · [How it works](#how-it-works) · [System design](#system-design) · [Set up your own](#set-up-your-own) · [Limits](#limits)
 
@@ -22,13 +22,13 @@ Built for [Fly.io Hack-mas 2026](https://fly.io/hackmas/) by an active AnkiDroid
 
 ### 1. Drop in a lecture
 
-Choose a recording, a video, a PDF or a text file. If the connection breaks, the upload continues from where it stopped. The page shows each step as it happens, and you can close it and come back.
+Choose a recording, a video, a PDF or a text file. If the connection breaks, or you close the page, choose the same file again within a day and the upload continues from where it stopped. The page shows each step as it happens, and you can close it and come back.
 
 <img src="docs/progress.png" alt="Progress page: upload and sound are done, the agent is listening to the lecture, writing cards and cutting clips come next">
 
 ### 2. Study, and hear it again
 
-Each card from a recording has the lecturer's exact words and a 10 to 15 second clip of that moment. The agent looks for every quote in the transcript. **No quote, no card.**
+Each card from a recording has the lecturer's exact words and a short clip of that moment, at least 10 seconds long. The agent looks for every quote, at least five words, in the transcript. **No quote, no card.** A question that gives away its own answer is thrown out too.
 
 Mixed Hindi and English is fine too: Deepgram transcribes both in the same sentence.
 
@@ -36,7 +36,7 @@ Mixed Hindi and English is fine too: Deepgram transcribes both in the same sente
 
 ### 3. Keep it in Anki
 
-Study in the browser, or download the deck with its clips inside. The page explains how to open it on Android, a computer or an iPhone. Importing a newer version of the same deck updates your cards instead of doubling them.
+Study in the browser, or download the deck with its clips inside. The page explains how to open it on Android, a computer or an iPhone. Importing the same deck again does not double your cards. If you replace a recording in Box, cards with the same answer are updated and keep their review history. New answers come in as new cards.
 
 <img src="docs/anki.png" alt="Download deck button with steps for Android, computer and iPhone">
 
@@ -67,16 +67,17 @@ Box, Deepgram and Gemini are called through **Sprites connectors**. The gateway 
 
 | Problem | What the design does |
 | --- | --- |
-| The connection drops during a long upload | Parts are sent in order and the server says how much it has, so the upload goes on from there |
+| The connection drops during a long upload | Parts are sent in order and the server says how much it has. The browser remembers the upload, so it goes on from there even after a reload |
 | The machine stops in the middle | Each step's result is on disk and each job is in SQLite. Work goes on from the last finished step |
 | Two people add the same recording | Results are stored by the recording's hash. It is transcribed and paid for once |
-| An AI model is busy or silent | Requests are hedged: after 25 seconds, or at once on an error, the next model starts too, and the first good reply wins |
-| Box is down | The person gets the deck anyway. The copy to Box is tried again on the next scan |
+| An AI model is busy or silent | Requests are hedged: after 60 seconds, or at once on an error, the next model starts too. The first reply with usable JSON wins |
+| Box is down | The person gets the deck anyway. The copy to Box is tried up to six times with longer and longer waits, and only what is missing is sent |
 | Long lectures are slow | Parts of the lecture are written at the same time |
-| An open page could run up a bill | Daily limits in hours of audio, per browser and in total |
+| An open page could run up a bill | Daily limits in hours, per browser, per connection and in total. Notes count by their length, and the length of a recording is measured again after it is converted |
+| Uploads could fill the disk | Few uploads can be open at once, 2 GB always stay free, and refused files are deleted at once |
 | Lectures are personal | A random cookie marks the browser. Anyone else gets "not found", even with the link |
 | Card text comes from an AI | It is only ever added to the page as text, and a content security policy blocks foreign scripts |
-| An idle machine costs money | The Sprite sleeps. It takes a keep-awake lease only while there is work, and a schedule wakes it to check Box |
+| An idle machine costs money | The Sprite sleeps. It takes a keep-awake lease only while it makes cards or copies them to Box, and a schedule wakes it to look for new files |
 | Status and control pages | They are on a second port that is not reachable from the web |
 
 <details>
@@ -114,14 +115,14 @@ prompts/cards.md
 
 **The Box way:** put a file in `LectureDeck/Inbox/OS/`. The deck appears in `LectureDeck/Decks/OS/`, and the transcript and a report of rejected cards in `LectureDeck/Transcripts/OS/`. Lectures from the web page are copied to `Web uploads`, `Decks/Web` and `Transcripts/Web`.
 
-**Inside the Sprite:** `curl localhost:8081/status` lists all jobs. `curl localhost:8081/scan?retry=1` also retries failed Box lectures.
+**Inside the Sprite:** `curl localhost:8081/status` lists all jobs. `curl localhost:8081/scan?retry=1` also retries failed Box lectures and copies.
 
 <details>
 <summary><b>Settings</b></summary>
 
 | Variable | Default |
 | --- | --- |
-| `VISITOR_HOURS_PER_DAY`, `TOTAL_HOURS_PER_DAY` | `4`, `12` hours of audio |
+| `VISITOR_HOURS_PER_DAY`, `ADDRESS_HOURS_PER_DAY`, `TOTAL_HOURS_PER_DAY` | `4` per browser, `8` per connection, `12` for everyone |
 | `MAX_LECTURE_HOURS`, `MAX_UPLOAD_MB` | `3`, `1500` |
 | `DEEPGRAM_LANGUAGE` | `multi` (use `hi` for Hindi only) |
 | `GEMINI_MODELS` | `gemini-4-hydrogen,gemini-helium`, in this order |

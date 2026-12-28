@@ -4,8 +4,12 @@ There are no accounts. A random cookie marks the browser, and a lecture is shown
 only to the browser that added it.
 """
 import hashlib
+import logging
 import os
 import secrets
+import shutil
+import threading
+import time
 from pathlib import Path
 
 from starlette.applications import Starlette
@@ -17,19 +21,21 @@ from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import audio
+from . import audio, limits, notes
 from .cards import Card
-from .pipeline import AUDIO, safe_name, suffix, supported
+from .errors import CannotUse
+from .pipeline import AUDIO, NOTES, safe_name, suffix, supported
+
+log = logging.getLogger("lecturedeck")
 
 SITE = Path(__file__).resolve().parent.parent / "site"
 COOKIE = "lecturedeck"
 MAX_BYTES = int(os.environ.get("MAX_UPLOAD_MB", "1500")) * 1024 * 1024
 MAX_PART = 4 * 1024 * 1024       # small enough to repeat on a weak mobile connection
-MAX_LECTURE_HOURS = float(os.environ.get("MAX_LECTURE_HOURS", "3"))
-# Speech recognition and AI cost money, so a day has a limit per browser and for everyone.
-VISITOR_HOURS = float(os.environ.get("VISITOR_HOURS_PER_DAY", "4"))
-TOTAL_HOURS = float(os.environ.get("TOTAL_HOURS_PER_DAY", "12"))
-NOTES_COST = 600        # notes count as ten minutes of audio
+MAX_PDF, MAX_TEXT = 20 * 1024 * 1024, 2 * 1024 * 1024
+OPEN_PER_BROWSER, OPEN_IN_TOTAL = 2, 5      # uploads at the same time
+ACTIVE, IDLE = 600, 3600                    # seconds since the last part
+KEEP_FREE = 2 * 1024 ** 3                   # disk space that uploads may not touch
 
 
 def owner(request, needed=True):
@@ -39,6 +45,16 @@ def owner(request, needed=True):
             raise HTTPException(404, "We could not find that lecture in this browser.")
         return ""
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+def address(request):
+    """A mark for the visitor's connection, or "" when the proxy does not tell. The address itself is not kept."""
+    ip = request.headers.get("fly-client-ip") or request.headers.get("x-forwarded-for", "").split(",")[-1].strip()
+    return hashlib.sha256(f"lecturedeck {ip}".encode()).hexdigest()[:16] if ip else ""
+
+
+def largest(name):
+    return {".pdf": MAX_PDF}.get(suffix(name), MAX_TEXT) if suffix(name) in NOTES else MAX_BYTES
 
 
 def public(job):
@@ -56,6 +72,7 @@ def card_json(card, n):
 
 def create_app(scheduler):
     pipeline, state = scheduler.pipeline, scheduler.state
+    opening, accepting = threading.Lock(), threading.Lock()
 
     def mine(request, *statuses):
         job = state.get(request.path_params["id"])
@@ -65,6 +82,27 @@ def create_app(scheduler):
             raise HTTPException(409, "That lecture is not ready for this yet.")
         return job
 
+    def make_room(me, size):
+        """Keep open uploads few and the disk from filling up."""
+        for old in state.uploads(owner=me)[:-(OPEN_PER_BROWSER - 1)]:
+            pipeline.drop_upload(old)
+        active = [u for u in state.uploads() if u["updated"] > time.time() - ACTIVE]
+        if len(active) >= OPEN_IN_TOTAL:
+            raise HTTPException(503, "Many people are adding lectures right now. Please try again in a few minutes.")
+        need = size + sum(u["size"] for u in active) + KEEP_FREE
+        if shutil.disk_usage(pipeline.home).free < need:
+            for old in state.uploads(before=time.time() - IDLE):
+                pipeline.drop_upload(old)
+            if shutil.disk_usage(pipeline.home).free < need:
+                log.error("not enough disk space for an upload of %d MB", size // 1024 // 1024)
+                raise HTTPException(503, "LectureDeck is out of space right now. Please try again later.")
+
+    def open_upload(me, name, size, where):
+        with opening:
+            make_room(me, size)
+            return state.create("web", name, owner=me, address=where, title=safe_name(Path(name).stem.replace("_", " ")),
+                                size=size, status="uploading")
+
     async def start_upload(request):
         body = await request.json()
         name, size = str(body.get("name", ""))[-200:], body.get("size")
@@ -72,14 +110,13 @@ def create_app(scheduler):
             raise HTTPException(415, "We cannot read this kind of file. Use a recording, a video, a PDF or a text file.")
         if not isinstance(size, int) or size <= 0:
             raise HTTPException(400, "This file is empty.")
-        if size > MAX_BYTES:
-            raise HTTPException(413, f"This file is too big. The limit is {MAX_BYTES // 1024 // 1024} MB.")
+        if size > largest(name):
+            raise HTTPException(413, f"This file is too big. The limit is {largest(name) // 1024 // 1024} MB.")
         token = request.cookies.get(COOKIE, "")
         if len(token) < 20:
             token = secrets.token_urlsafe(32)
         me = hashlib.sha256(token.encode()).hexdigest()
-        title = safe_name(Path(name).stem.replace("_", " "))
-        job = await run_in_threadpool(lambda: state.create("web", name, owner=me, title=title, size=size, status="uploading"))
+        job = await run_in_threadpool(open_upload, me, name, size, address(request))
         response = JSONResponse({"id": job["id"], "part": MAX_PART}, 201)
         response.set_cookie(COOKIE, token, max_age=400 * 86400, httponly=True, samesite="lax",
                             secure=request.headers.get("x-forwarded-proto", request.url.scheme) == "https")
@@ -114,21 +151,29 @@ def create_app(scheduler):
         path = pipeline.upload_path(job)
         if not path.exists() or path.stat().st_size != job["size"]:
             raise HTTPException(409, "The upload did not finish. Please add the file again.")
-        seconds = NOTES_COST
-        if suffix(job["name"]) in AUDIO:
-            try:
-                seconds = audio.speech_seconds(path)
-            except (RuntimeError, ValueError):
-                raise HTTPException(415, "We could not find any sound in this file.") from None
-            if seconds > MAX_LECTURE_HOURS * 3600:
-                raise HTTPException(413, f"This recording is too long. The limit is {MAX_LECTURE_HOURS:g} hours.")
-        if state.used_today(job["owner"]) + seconds > VISITOR_HOURS * 3600:
-            raise HTTPException(429, "You have reached today's limit. Please come back tomorrow.")
-        if state.used_today() + seconds > TOTAL_HOURS * 3600:
-            raise HTTPException(429, "LectureDeck is full for today. Please come back tomorrow.")
+
+        def refuse(code, why):
+            pipeline.drop_upload(job)
+            raise HTTPException(code, why)
+
+        try:
+            seconds = (audio.speech_seconds(path) if suffix(job["name"]) in AUDIO
+                       else limits.notes_seconds(notes.read(path)))
+        except CannotUse as e:
+            refuse(415, str(e))
+        except (RuntimeError, ValueError):
+            refuse(415, "We could not find any sound in this file.")
+        if seconds > limits.MAX_LECTURE_HOURS * 3600:
+            refuse(413, f"This is too long. The limit is {limits.MAX_LECTURE_HOURS:g} hours of speech, "
+                        f"or about {limits.MAX_LECTURE_HOURS * 3600 * limits.WORDS_PER_SECOND:,.0f} words of notes.")
         with open(path, "rb") as fh:
             sha1 = hashlib.file_digest(fh, "sha1").hexdigest()
-        state.set(job["id"], status="queued", sha1=sha1, seconds=seconds)
+        with accepting:         # two uploads that finish together must not both take the last hour
+            why = limits.refusal(state, job["owner"], job["address"], seconds)
+            if not why:
+                state.set(job["id"], status="queued", sha1=sha1, seconds=seconds)
+        if why:
+            refuse(429, why)
         scheduler.add(job["id"])
         return JSONResponse(public(state.get(job["id"])))
 

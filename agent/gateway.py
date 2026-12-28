@@ -18,7 +18,9 @@ RETRY_STATUS = {429, 500, 502, 503, 504}
 
 
 class GatewayError(RuntimeError):
-    pass
+    def __init__(self, message, status=0):
+        super().__init__(message)
+        self.status = status
 
 
 def provider_of(connection):
@@ -78,7 +80,8 @@ class Gateway:
                 if r.ok or r.status_code in ok:
                     return r
                 if last or r.status_code not in RETRY_STATUS:
-                    raise GatewayError(f"{provider} {method} {path}: HTTP {r.status_code}: {r.text[:300]}")
+                    raise GatewayError(f"{provider} {method} {path}: HTTP {r.status_code}: {r.text[:300]}",
+                                       r.status_code)
                 after = r.headers.get("Retry-After", "")
                 why = f"HTTP {r.status_code}"
                 wait = min(int(after), 60) if after.isdigit() else 4 * 2 ** attempt

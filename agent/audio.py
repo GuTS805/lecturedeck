@@ -1,7 +1,7 @@
 """ffmpeg work: compress a recording, split a long one, cut a clip for a card."""
 import subprocess
 
-MIN_CLIP, MAX_CLIP = 10.0, 15.0
+MIN_CLIP, MAX_CLIP = 10.0, 25.0     # a quote has at most 40 words, which take about 20 seconds
 
 
 def _run(args):
@@ -20,10 +20,11 @@ def duration(path):
                        "-of", "default=nw=1:nk=1", str(path)]).strip())
 
 
-def compress(src, dest):
-    """Mono 16 kHz Opus at 32 kbps: about 14 MB an hour."""
+def compress(src, dest, limit=None):
+    """Mono 16 kHz Opus at 32 kbps: about 14 MB an hour. Stops after `limit` seconds."""
     tmp = dest.with_name("tmp-" + dest.name)
-    _ffmpeg("-i", src, "-vn", "-map", "0:a:0", "-ac", 1, "-ar", 16000, "-c:a", "libopus", "-b:a", "32k", tmp)
+    _ffmpeg("-i", src, "-vn", "-map", "0:a:0", "-ac", 1, "-ar", 16000, "-c:a", "libopus", "-b:a", "32k",
+            *(["-t", f"{limit:.0f}"] if limit else []), tmp)
     tmp.replace(dest)
 
 
@@ -32,7 +33,7 @@ def cut(src, dest, start, length):
 
 
 def clip_window(start, end, total):
-    """10 to 15 seconds around the quote, kept inside the recording."""
+    """The quote with a second around it, at least 10 seconds, kept inside the recording."""
     a, b = start - 1.0, end + 1.0
     if b - a < MIN_CLIP:
         pad = (MIN_CLIP - (b - a)) / 2

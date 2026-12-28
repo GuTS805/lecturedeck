@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from agent import llm
 from agent.box import Box
 from agent.gateway import Gateway, GatewayError
 from agent.pipeline import Pipeline
@@ -168,7 +169,11 @@ def test_box_failure_does_not_hold_back_the_deck_or_cost_twice(world, tmp_path):
     fake.fail_upload = True
     assert agent.round() == 1
     assert pipe.state.recent()[0]["archived"] == 0
+    uploads = paid(fake, "box/conn_box/upload")
+    agent.round()
+    assert paid(fake, "box/conn_box/upload") == uploads       # not again before the wait is over
     fake.fail_upload = False
+    pipe.state.set(pipe.state.recent()[0]["id"], next_archive=0)
     agent.round()
     assert pipe.state.recent()[0]["archived"] == 1
     assert (paid(fake, "deepgram"), paid(fake, "gemini")) == (1, 1)
@@ -244,15 +249,15 @@ def test_silent_model_is_overtaken(world, monkeypatch):
     assert time.time() - began < 3
 
 
-def test_lectures_from_the_first_version_are_carried_over(tmp_path):
+def test_older_job_file_gets_the_new_columns(tmp_path):
     db = sqlite3.connect(tmp_path / "old.db")
-    db.execute("CREATE TABLE files (file_id, sha1, course, name, status, cards, rejected)")
-    db.execute("INSERT INTO files VALUES ('9', 'abc', 'OS', 'L1.m4a', 'uploaded', 5, 1)")
+    db.execute("CREATE TABLE jobs (id TEXT PRIMARY KEY, source TEXT, status TEXT, archived INTEGER, name TEXT, created REAL)")
+    db.execute("INSERT INTO jobs VALUES ('1', 'web', 'ready', 0, 'L1.m4a', 1)")
     db.commit()
     db.close()
     for _ in range(2):
         state = State(tmp_path / "old.db")
-        assert [(j["name"], j["status"], j["archived"]) for j in state.recent()] == [("L1.m4a", "ready", 1)]
+        assert [(j["name"], j["boxed"], j["archive_tries"]) for j in state.unarchived()] == [("L1.m4a", "[]", 0)]
         state.db.close()
 
 
@@ -263,3 +268,71 @@ def test_weaker_model_is_the_last_resort(world):
     assert agent.round() == 1
     asked = [c.split("/")[-1].split(":")[0] for c in fake.calls if c.startswith("/gemini")]
     assert asked == ["gemini-4-hydrogen", "gemini-helium"] * 4 + ["gemini-3.5-flash-lite"]
+
+
+def test_box_copy_sends_only_what_is_missing_and_gives_up(world, tmp_path, monkeypatch):
+    fake, pipe, agent, course = world
+    sent, upload = [], pipe.box.upload
+
+    def flaky(folder, name, path):
+        sent.append(name)
+        if name.endswith(".apkg"):
+            raise GatewayError("quota", 403)
+        return upload(folder, name, path)
+    monkeypatch.setattr(pipe.box, "upload", flaky)
+    monkeypatch.setattr("agent.state.ARCHIVE_WAIT", (0,))
+    fake.add(course, "L14.txt", (FIXTURES / "notes_sample.txt").read_bytes())
+    for _ in range(10):
+        agent.round()
+    assert len([n for n in sent if n.endswith(".md")]) == 2 and len([n for n in sent if n.endswith(".apkg")]) == 6
+    pipe.state.retry_failed()
+    monkeypatch.setattr(pipe.box, "upload", upload)
+    agent.round()
+    assert pipe.state.recent()[0]["archived"] == 1
+
+
+def test_only_real_work_keeps_the_sprite_awake(world):
+    fake, pipe, agent, course = world
+    leases = []
+    agent.awake.on, agent.awake._lease = True, leases.append
+    agent.scan()
+    assert leases == []                                # looking into Box must let the Sprite sleep
+    fake.add(course, "L15.txt", (FIXTURES / "notes_sample.txt").read_bytes())
+    fake.fail_upload = True
+    agent.round()
+    pipe.state.set(pipe.state.recent()[0]["id"], next_archive=0)
+    agent.scan()
+    assert leases == ["15m", "1m"]
+
+
+def test_folder_made_by_somebody_else_a_moment_ago(world, monkeypatch):
+    fake, pipe, _, _ = world
+    there = fake.add("0", "Web")
+    monkeypatch.setattr(pipe.box, "items", lambda _: [])
+    route = fake.route
+    fake.route = lambda h, body: (({"context_info": {"conflicts": [{"id": there}]}}, 409) if h.path.endswith("/2.0/folders")
+                                  else route(h, body))
+    assert pipe.box.ensure_folder("0", "Web") == there
+
+
+def gemini(fake, replies):
+    """Let each model answer with (body, status) from `replies`."""
+    route = fake.route
+    fake.route = lambda h, body: next((r for m, r in replies.items() if m in h.path), None) or route(h, body)
+
+
+def test_empty_reply_does_not_win(world):
+    fake, _, agent, course = world
+    gemini(fake, {"hydrogen": ({"candidates": [{"finishReason": "MAX_TOKENS"}]}, 200)})
+    fake.add(course, "L16.txt", (FIXTURES / "notes_sample.txt").read_bytes())
+    assert agent.round() == 1
+
+
+def test_refused_request_is_not_repeated(world):
+    fake, pipe, _, _ = world
+    asked = []
+    pipe.gw.sleep = asked.append
+    gemini(fake, {m: ({"error": "bad field"}, 400) for m in ("hydrogen", "helium", "flash-lite")})
+    with pytest.raises(GatewayError, match="400"):
+        llm.ask_json(pipe.gw, "x", {})
+    assert asked == []

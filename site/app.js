@@ -30,7 +30,7 @@ function write(el, text, open) {
     const at = part.match(hole);
     if (!at) return el.append(part);
     el.append(part.slice(0, at.index));
-    if (open) { const m = make("mark"); write(m, at[1], true); el.append(m); }
+    if (open) { const m = make("mark"); write(m, at[1].split("::")[0], true); el.append(m); }
     else { const g = make("span", "gap"); g.setAttribute("role", "img"); g.setAttribute("aria-label", "hidden word"); el.append(g); }
     el.append(part.slice(at.index + at[0].length));
   };
@@ -40,7 +40,7 @@ function write(el, text, open) {
     write(el, pieces[0], open); plain(pieces[1]); write(el, pieces[2], open); return;
   }
   for (const part of text.split(/(\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\])/)) {
-    if (/^\\[([]/.test(part)) el.append(math(part.slice(2, -2).replace(hole, (_, a) => open ? `\\boxed{${a}}` : "\\boxed{\\,?\\,}")));
+    if (/^\\[([]/.test(part)) el.append(math(part.slice(2, -2).replace(hole, (_, a) => open ? `\\boxed{${a.split("::")[0]}}` : "\\boxed{\\,?\\,}")));
     else if (part) plain(part);
   }
 }
@@ -118,7 +118,16 @@ function study(root, cards, clipUrl, key) {
   function flip() { open = true; draw(false); choices.lastChild.focus({ preventScroll: true }); }
   function next() { open = false; draw(true); choices.firstChild.focus({ preventScroll: true }); }
   draw(false);
-  return hush;
+  if (key === "sample") return hush;
+  // The same keys as in Anki. A focused button or link keeps its own Space.
+  const keys = e => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || e.target.closest("input, textarea, summary, a, button.play")) return;
+    if (!line.length) return;
+    if (!open && (e.key === " " || e.key === "Enter") && !e.target.closest("button")) { e.preventDefault(); flip(); }
+    else if (open && (e.key === "1" || e.key === "2")) { e.preventDefault(); choices.children[e.key - 1].click(); }
+  };
+  addEventListener("keydown", keys);
+  return () => { removeEventListener("keydown", keys); hush(); };
 }
 
 /* ---------- pages ---------- */
@@ -136,6 +145,8 @@ function home(problem) {
   const drop = $("#drop"), file = $("#file"), alive = {};
   const say = text => { $("#problem").textContent = text; $("#problem").hidden = !text; };
   if (problem) say(problem);
+  const half = unfinished.read();
+  if (half) { $("#resume").textContent = `Your upload of ${half.name} did not finish. Choose the same file to continue.`; $("#resume").hidden = false; }
   file.onchange = () => file.files[0] && send(file.files[0]);
   drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
   drop.ondragleave = () => drop.classList.remove("over");
@@ -166,14 +177,32 @@ function progress(kind, step, part, text, name) {
   $("#steps").replaceChildren(...steps.map(([, label], n) => { const li = make("li", n < at ? "done" : n === at ? "now" : "", label); if (n === at) li.setAttribute("aria-current", "step"); return li; }));
 }
 
+/* An upload that stopped can go on later, also after the page was closed. The server keeps the parts for a day. */
+const unfinished = {
+  read() { try { const u = JSON.parse(localStorage.getItem("upload")); return u && Date.now() - u.at < 864e5 ? u : null; } catch { return null; } },
+  save(u) { try { localStorage.setItem("upload", JSON.stringify({ ...u, at: Date.now() })); } catch {} },
+  forget() { try { localStorage.removeItem("upload"); } catch {} },
+};
+const online = () => navigator.onLine ? Promise.resolve() : new Promise(r => addEventListener("online", r, { once: true }));
+
+async function start(file) {
+  const key = [file.name, file.size, file.lastModified].join(":"), old = unfinished.read();
+  if (old && old.key === key) {
+    try { return { ...old, have: (await api(`api/uploads/${old.id}?offset=0`, { method: "PUT", body: new Blob([]) })).have }; }
+    catch (e) { if (!e.status || e.status >= 500) return { ...old, have: 0 }; }      // offline: the first part will tell
+  }
+  const made = await api("api/uploads", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: file.name, size: file.size }) });
+  unfinished.save({ key, name: file.name, ...made });
+  return { ...made, have: 0 };
+}
+
 async function send(file) {
   if (uploading) return;
   const kind = /\.(pdf|txt|md)$/i.test(file.name) ? "notes" : "audio", wait = ms => new Promise(r => setTimeout(r, ms));
   uploading = file.name;
   const warn = e => e.preventDefault(); addEventListener("beforeunload", warn);
   try {
-    const { id, part } = await api("api/uploads", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: file.name, size: file.size }) });
-    let have = 0, misses = 0;
+    let { id, part, have } = await start(file), misses = 0;
     const tell = text => progress(kind, "upload", have / file.size, text || `${Math.floor(have / file.size * 100)}% done. Keep this page open.`, file.name);
     tell();
     while (have < file.size) {
@@ -181,11 +210,15 @@ async function send(file) {
         ({ have } = await api(`api/uploads/${id}?offset=${have}`, { method: "PUT", body: file.slice(have, have + part) }));
         misses = 0; tell();
       } catch (e) {
-        if ((e.status && e.status < 500) || ++misses > 8) throw e.status ? e : new Error("The connection was lost. Please check your internet and add the file again.");
-        tell("The connection dropped. Trying again."); await wait(1000 * misses);
+        if (e.status && e.status < 500) { unfinished.forget(); throw e; }
+        if (!navigator.onLine) { tell("You are offline. The upload goes on when you are back."); await online(); misses = 0; continue; }
+        if (++misses > 20) throw new Error("The connection was lost. Choose the same file again to continue.");
+        tell("The connection dropped. Trying again."); await wait(Math.min(1000 * misses, 10000));
       }
     }
-    await api(`api/uploads/${id}/finish`, { method: "POST" });
+    try { await api(`api/uploads/${id}/finish`, { method: "POST" }); }
+    catch (e) { if (e.status && e.status < 500) unfinished.forget(); throw e; }
+    unfinished.forget();
     uploading = null; location.hash = "#/l/" + id;
   } catch (e) { uploading = null; home(e.message); }
   finally { uploading = null; removeEventListener("beforeunload", warn); }
@@ -204,6 +237,7 @@ function lecture(id) {
     if (l.status === "ready") return ready(l);
     if (l.status === "failed") {
       page("failed"); $("#why").textContent = l.error;
+      $("#retry").hidden = l.error.startsWith("We ");      // the file is the problem, so trying again changes nothing
       $("#retry").onclick = async () => { try { await api(`api/lectures/${id}/retry`, { method: "POST" }); lecture(id); } catch (e) { $("#why").textContent = e.message; } };
       return;
     }

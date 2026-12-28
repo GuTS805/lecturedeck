@@ -4,6 +4,7 @@ import queue
 import shutil
 import subprocess
 import threading
+import time
 
 from .errors import CannotUse
 
@@ -23,9 +24,11 @@ class Awake:
             threading.Thread(target=self._renew, daemon=True).start()
 
     def _lease(self, duration):
-        r = subprocess.run(["sprite-env", "keep-awake", "--for", duration], capture_output=True, text=True)
-        if r.returncode:
-            log.warning("could not take a keep-awake lease: %s", (r.stderr or r.stdout).strip()[:200])
+        try:
+            subprocess.run(["sprite-env", "keep-awake", "--for", duration], capture_output=True, text=True,
+                           timeout=10, check=True)
+        except (OSError, subprocess.SubprocessError) as e:
+            log.warning("could not take a keep-awake lease: %s", str(getattr(e, "stderr", "") or e).strip()[:200])
 
     def _renew(self):
         while not threading.Event().wait(300):
@@ -100,21 +103,22 @@ class Scheduler:
     def archive(self, job):
         try:
             self.pipeline.archive(job)
-        except Exception as e:      # the person already has the deck; the next scan tries Box again
-            log.warning("[%s] Box did not take the results yet: %s", job["name"], str(e)[:200])
+        except Exception as e:      # the person already has the deck; a later scan tries Box again
+            log.warning("[%s] Box did not take the results, try %d: %s", job["name"],
+                        self.state.archive_failed(job["id"]), str(e)[:200])
 
     def scan(self):
         """Queue what is waiting, finish what Box missed, and look for new lectures in Box."""
         for job in self.state.queued():
             self.add(job["id"])
-        for job_id in self.state.drop_stale_uploads():
-            for path in (self.pipeline.home / "uploads").glob(job_id + ".*"):
-                path.unlink()
+        for job in self.state.uploads(before=time.time() - 86400):
+            self.pipeline.drop_upload(job)
         with self.lock:
             busy = set(self.inside)
         for job in self.state.unarchived():
             if job["id"] not in busy:
-                self.archive(job)
+                with self.awake:        # only for real work: a lease for every scan would never let the Sprite sleep
+                    self.archive(job)
         for job in self.pipeline.new_box_lectures():
             self.add(job["id"])
 

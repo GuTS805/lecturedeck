@@ -7,7 +7,7 @@ import pytest
 import requests
 import uvicorn
 
-from agent import web
+from agent import limits, web
 from agent.scheduler import Scheduler
 from conftest import FIXTURES
 from test_pipeline import paid, recording, world  # noqa: F401
@@ -110,20 +110,74 @@ def test_repeated_and_missing_parts(site):
     assert me.post(f"{url}/finish").status_code == 200
 
 
-def test_friendly_refusals(site, tmp_path, monkeypatch):
-    _, _, base = site
+def test_friendly_refusals(site):
+    _, pipe, base = site
     me = requests.Session()
     assert add(base, me, "photo.jpg", b"x").status_code == 415
     assert add(base, me, "empty.mp3", b"").status_code == 400
     assert me.post(f"{base}/api/uploads", json={"name": "a.mp3", "size": web.MAX_BYTES + 1}).status_code == 413
     assert "sound" in add(base, me, "fake.mp3", b"not audio at all").json()["error"]
-    short = wait(base, me, add(base, me, "short.txt", b"only a few words").json()["id"])
-    assert short["status"] == "failed" and short["error"].startswith("We found almost no text")
-    monkeypatch.setattr(web, "VISITOR_HOURS", 0.18)        # 648 s, of which the notes used 600
-    monkeypatch.setattr(web, "TOTAL_HOURS", 1)
-    assert "today's limit" in add(base, me, "b.txt", b"x " * 40).json()["error"]
-    monkeypatch.setattr(web, "TOTAL_HOURS", 0.2)
-    assert "full for today" in add(base, requests.Session(), "b.txt", b"x " * 40).json()["error"]
+    assert add(base, me, "short.txt", b"only a few words").json()["error"].startswith("We found almost no text")
+    assert add(base, me, "broken.pdf", b"%PDF-1.4 nothing here").json()["error"].startswith("We could not open this PDF")
+    assert not list((pipe.home / "uploads").iterdir()) and not pipe.state.recent()      # nothing refused stays behind
+
+
+def test_daily_limits(site, monkeypatch):
+    _, _, base = site
+    me, text = requests.Session(), b"x " * 40
+    who = {"X-Forwarded-For": "6.6.6.6, 1.2.3.4"}           # the proxy adds the last one, the visitor can fake the rest
+    me.headers.update(who)
+    assert add(base, me, "a.txt", text).status_code == 200                       # ten minutes
+    monkeypatch.setattr(limits, "VISITOR_HOURS", 0.18)
+    assert "from you today" in add(base, me, "b.txt", text).json()["error"]
+    monkeypatch.setattr(limits, "VISITOR_HOURS", 4)
+    monkeypatch.setattr(limits, "ADDRESS_HOURS", 0.18)
+    fresh = requests.Session()                                                    # a new cookie, the same connection
+    fresh.headers["X-Forwarded-For"] = "7.7.7.7, 1.2.3.4"
+    assert "from you today" in add(base, fresh, "b.txt", text).json()["error"]
+    monkeypatch.setattr(limits, "TOTAL_HOURS", 0.2)
+    assert "full for today" in add(base, requests.Session(), "b.txt", text).json()["error"]
+
+
+def test_long_notes_cost_what_they_are(site):
+    fake, pipe, base = site
+    me = requests.Session()
+    assert "too long" in add(base, me, "big.txt", b"word " * 60_000).json()["error"]
+    assert "too long" in add(base, me, "nospaces.txt", (b"x" * 5000 + b"\n") * 40 + b"a b " * 20).json()["error"]
+    assert me.post(f"{base}/api/uploads", json={"name": "a.txt", "size": web.MAX_TEXT + 1}).status_code == 413
+    add(base, me, "hour.txt", b"word " * 8400)
+    assert round(pipe.state.recent()[0]["seconds"]) == 3600
+    assert paid(fake, "deepgram") == 0
+
+
+def test_open_uploads_cannot_fill_the_disk(site, monkeypatch):
+    _, pipe, base = site
+    ask = lambda who, size=1000: who.post(f"{base}/api/uploads", json={"name": "a.mp3", "size": size})
+    me = requests.Session()
+    first = ask(me).json()["id"]
+    me.put(f"{base}/api/uploads/{first}?offset=0", data=b"x")
+    for _ in range(3):
+        assert ask(me).status_code == 201
+    assert len(pipe.state.uploads()) == 2 and not list((pipe.home / "uploads").iterdir())      # the oldest made room
+    for _ in range(3):
+        assert ask(requests.Session()).status_code == 201
+    assert ask(requests.Session()).status_code == 503
+    pipe.state._run("UPDATE jobs SET updated=updated-7200")                       # abandoned ones do not block others
+    assert ask(requests.Session()).status_code == 201
+    monkeypatch.setattr(web, "KEEP_FREE", 10 ** 18)
+    assert "out of space" in ask(requests.Session()).json()["error"]
+    assert len(pipe.state.uploads()) == 1
+
+
+def test_header_that_hides_the_real_length(site, tmp_path, monkeypatch):
+    _, pipe, base = site
+    monkeypatch.setattr(web.audio, "speech_seconds", lambda path: 5)
+    monkeypatch.setattr("agent.pipeline.limits.MAX_LECTURE_HOURS", 30 / 3600)
+    real = pipe._compress.__func__.__globals__["audio"].duration
+    monkeypatch.setattr("agent.pipeline.audio.duration", lambda p: real(p) + 60)
+    me = requests.Session()
+    found = wait(base, me, add(base, me, "a.m4a", recording(tmp_path)).json()["id"])
+    assert found["status"] == "failed" and "this recording is longer" in found["error"] and found["seconds"] > 90
 
 
 def test_technical_errors_stay_private(site):

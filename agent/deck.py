@@ -49,15 +49,16 @@ def deck_id(name):
     return (1 << 30) + int.from_bytes(hashlib.sha1(name.encode()).digest()[:8], "big") % (1 << 30)
 
 
-def guids(cards, sha1):
-    """One stable id per card: the recording, the place in it, and the answer.
+def guids(cards, source):
+    """One stable id per card: the lecture it belongs to, and the answer.
 
-    The question's wording is left out on purpose. If a later run words it better,
-    Anki updates the card and keeps its review history.
+    `source` stays the same when a recording is replaced in Box. The question's wording and the
+    place in the recording are left out on purpose: when they change, Anki updates the card and
+    keeps its review history.
     """
     seen, out = {}, []
     for c in cards:
-        key = (sha1, c.type, str(c.segment), normalize(c.answer) or c.answer)
+        key = (source, c.type, normalize(c.answer) or c.answer)
         seen[key] = seen.get(key, 0) + 1
         out.append(genanki.guid_for(*key, *([str(seen[key])] if seen[key] > 1 else [])))
     return out
@@ -67,13 +68,13 @@ def slug(text):
     return "-".join(normalize(text).split()) or "other"
 
 
-def build(cards, clips, *, course, stem, sha1, dest):
+def build(cards, clips, *, course, stem, source, dest):
     """clips: one file path per card, or None for notes."""
     name = deck_name(course, stem)
     deck = genanki.Deck(deck_id(name), name)
     lecture = html.escape(" / ".join(p for p in (course, stem) if p))
     e = lambda s: re.sub(r"\n+", "<br>", html.escape(s, quote=False))
-    for card, clip, guid in zip(cards, clips, guids(cards, sha1), strict=True):
+    for card, clip, guid in zip(cards, clips, guids(cards, source), strict=True):
         tail = [e(card.quote), card.where, f"[sound:{clip.name}]" if clip else "", lecture]
         cloze = card.type == "cloze"
         deck.add_note(genanki.Note(
