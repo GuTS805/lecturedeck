@@ -191,8 +191,8 @@ def test_long_recording_and_large_file_go_in_parts(world, tmp_path, monkeypatch)
 
 def test_busy_model_is_replaced_by_the_next(world):
     fake, pipe, agent, course = world
-    fake.busy_models = ("gemini-helium",)
+    fake.busy_models = ("gemini-4-hydrogen",)
     fake.add(course, "L10.txt", (FIXTURES / "notes_sample.txt").read_bytes())
     assert agent.scan() == 1
     assert [c.split("/")[-1] for c in fake.calls if c.startswith("/gemini")] == [
-        "gemini-helium:generateContent", "gemini-4-hydrogen:generateContent"]
+        "gemini-4-hydrogen:generateContent", "gemini-helium:generateContent"]

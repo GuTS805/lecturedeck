@@ -8,7 +8,7 @@ from .gateway import GatewayError
 log = logging.getLogger("lecturedeck.llm")
 
 # Tried in this order. A busy model answers 503 or not at all, so the next one takes over.
-MODELS = os.environ.get("GEMINI_MODELS", "gemini-helium,gemini-4-hydrogen,gemini-3.5-flash-lite").split(",")
+MODELS = os.environ.get("GEMINI_MODELS", "gemini-4-hydrogen,gemini-helium,gemini-3.5-flash-lite").split(",")
 # The models' own default is "high", which risks the gateway's 120 second timeout.
 THINKING = os.environ.get("GEMINI_THINKING", "MEDIUM")
 TIMEOUT, ROUNDS = 75, 2
