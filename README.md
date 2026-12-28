@@ -52,6 +52,7 @@ Every step is saved on the Sprite's disk. After a crash the agent continues from
 
 | Address | What it does |
 | --- | --- |
+| `/` | The demo page in `site/`, with a real deck. Fill it from another deck with `scripts/build_site.py` |
 | `/health` | Status of the latest lectures |
 | `/scan` | Look in Box now. `/scan?retry=1` also retries lectures that failed three times |
 
@@ -70,6 +71,10 @@ Every step is saved on the Sprite's disk. After a crash the agent continues from
 - The Box connector accepts uploads up to 50 MiB.
 - Box access expires after 60 days without use. Reconnect Box in the dashboard.
 - If you replace a recording with a new one, its cards are new cards.
+
+## Demo lecture
+
+The cards and clips in `site/` come from [MIT OpenCourseWare 6.006, Spring 2020](https://ocw.mit.edu/6-006S20), Lecture 2, by Erik Demaine, Jason Ku and Justin Solomon. They were cut and adapted here, and stay under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).
 
 ## Tests
 

@@ -16,6 +16,8 @@ from .pipeline import Pipeline
 from .state import State
 
 log = logging.getLogger("lecturedeck")
+SITE = Path(__file__).resolve().parent.parent / "site"
+TYPES = {".html": "text/html; charset=utf-8", ".json": "application/json", ".mp3": "audio/mpeg"}
 HOME = Path(os.environ.get("LECTUREDECK_HOME", Path(__file__).resolve().parent.parent))
 
 
@@ -88,9 +90,11 @@ class Agent:
 def server(agent, port):
     class Handler(BaseHTTPRequestHandler):
         def reply(self, code, body):
-            data = json.dumps(body, ensure_ascii=False, indent=1).encode()
+            self.send(code, "application/json; charset=utf-8", json.dumps(body, ensure_ascii=False, indent=1).encode())
+
+        def send(self, code, kind, data):
             self.send_response(code)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -106,7 +110,11 @@ def server(agent, port):
                 agent.wake.set()
                 self.reply(202, {"scan": "started", "busy": agent.busy})
             else:
-                self.reply(404, {"error": "try /health or /scan"})
+                file = (SITE / (path.strip("/") or "index.html")).resolve()
+                if file.is_relative_to(SITE) and file.is_file() and file.suffix in TYPES:
+                    self.send(200, TYPES[file.suffix], file.read_bytes())
+                else:
+                    self.reply(404, {"error": "not found"})
 
         do_POST = do_GET
 

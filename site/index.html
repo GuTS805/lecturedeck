@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LectureDeck: lecture recordings into Anki decks</title>
+<meta name="description" content="Drop a lecture recording into Box and get an Anki deck back. Every card plays the moment it was taught.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2317352f'/%3E%3Crect x='5' y='8' width='22' height='16' rx='2' fill='%23fdfdfb'/%3E%3Crect x='5' y='12' width='22' height='2' fill='%23d9534a'/%3E%3C/svg%3E">
+<style>
+:root { --board:#17352f; --board-2:#0f2722; --chalk:#eef4ee; --dust:#a9c2b8; --card:#fdfdfb; --ink:#1c2530; --soft:#5a6673;
+        --rule:#c9dcec; --margin:#d9534a; --mark:#ffd84d; --serif:Charter,"Iowan Old Style","Palatino Linotype",Georgia,serif;
+        --sans:"Segoe UI",system-ui,-apple-system,Roboto,sans-serif; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--board); color:var(--chalk); font:17px/1.6 var(--sans); }
+main, footer { width:min(100% - 40px, 860px); margin-inline:auto; }
+h1 { font:600 clamp(2rem, 5.4vw, 3.3rem)/1.12 var(--serif); margin:56px 0 14px; max-width:15em; text-wrap:balance; }
+h2 { font:600 1.55rem/1.25 var(--serif); margin:72px 0 12px; }
+p { margin:0 0 14px; max-width:38em; } .name { margin:28px 0 0; font-weight:600; } .lead { font-size:1.14rem; color:var(--dust); }
+.source { margin:36px 0 12px; color:var(--dust); font-size:.95rem; }
+
+.card { background:var(--card); color:var(--ink); border-radius:6px; min-height:372px; padding:24px clamp(20px,5vw,44px) 24px;
+        display:flex; flex-direction:column; border-top:46px solid transparent; position:relative; box-shadow:0 14px 34px #0005; }
+.card::before { content:""; position:absolute; inset:-46px 0 auto; height:46px; border-bottom:2px solid var(--margin); }
+.top { position:absolute; inset:-46px 0 auto; height:44px; padding-inline:clamp(20px,5vw,44px); display:flex; align-items:center;
+       justify-content:space-between; color:var(--soft); font-size:.9rem; font-variant-numeric:tabular-nums; }
+.front, .back { font:1.36rem/1.5 var(--serif); margin:0; max-width:none; overflow-wrap:anywhere; }
+.back { padding-top:14px; margin-top:14px; border-top:1px solid var(--rule); }
+.gap { display:inline-block; width:5.2em; height:1.05em; vertical-align:-.16em; background:var(--mark); border-radius:3px; }
+.answer { background:var(--mark); padding:0 .22em; border-radius:3px; font-weight:600; }
+.math { font-style:italic; white-space:nowrap; }
+.said { margin:18px 0 20px; padding-left:16px; border-left:3px solid var(--rule); color:var(--soft); font-size:1rem; max-width:none; }
+.buttons { margin-top:auto; padding-top:18px; display:flex; flex-wrap:wrap; gap:10px; }
+button { font:600 1rem var(--sans); min-height:46px; padding:0 20px; border-radius:6px; border:1.5px solid var(--ink); background:none; color:var(--ink); cursor:pointer; }
+button.main { background:var(--ink); color:#fff; } button:hover { background:#e6edf2; } button.main:hover { background:#33404e; }
+.push { margin-left:auto; } [hidden] { display:none !important; }
+:focus-visible { outline:3px solid var(--mark); outline-offset:3px; }
+
+.track { position:relative; height:52px; margin:26px 0 4px; cursor:pointer; touch-action:pan-y; border-radius:4px; }
+.track::before { content:""; position:absolute; inset:25px 0 auto; height:2px; background:#ffffff38; }
+.tick { position:absolute; top:15px; width:3px; height:22px; margin-left:-1.5px; background:var(--dust); border-radius:2px; }
+.tick.on { background:var(--mark); height:44px; top:4px; width:5px; margin-left:-2.5px; }
+.ends { display:flex; justify-content:space-between; gap:16px; font-size:.9rem; color:var(--dust); font-variant-numeric:tabular-nums; }
+
+ol { list-style:none; margin:22px 0 0; padding:0; }
+li { display:grid; grid-template-columns:8.5em 1fr; gap:4px 24px; padding:14px 0; border-top:1px solid #ffffff26; }
+li b { font-weight:600; } li span { color:var(--dust); }
+footer { margin-top:80px; padding:24px 0 48px; border-top:1px solid #ffffff26; font-size:.92rem; color:var(--dust); } a { color:var(--chalk); }
+@media (max-width:560px) { li { grid-template-columns:1fr; } h1 { margin-top:36px; } .push { margin-left:0; } .buttons button { flex:1 1 40%; padding:0 10px; }
+  .ends span:nth-child(2) { display:none; } }
+</style>
+</head>
+<body>
+<main>
+  <p class="name">LectureDeck</p>
+  <h1>Flashcards that play the moment you were taught it</h1>
+  <p class="lead">Drop a lecture recording into a Box folder. An agent on a Fly.io Sprite writes the Anki cards, and each one carries the lecturer's own words.</p>
+
+  <p class="source">A real deck, made by the agent from a 50 minute MIT lecture on data structures. Try it.</p>
+  <section class="card" aria-label="Flashcard">
+    <div class="top"><span id="count">Loading cards</span><span id="where"></span></div>
+    <p class="front" id="front"></p>
+    <p class="back" id="back" hidden></p>
+    <p class="said" id="said" hidden></p>
+    <div class="buttons">
+      <button class="main" id="flip">Show answer</button>
+      <button class="main" id="play" hidden>Play the clip</button>
+      <button class="push" id="prev">Previous</button>
+      <button id="next">Next card</button>
+    </div>
+  </section>
+  <div class="track" id="track" role="slider" tabindex="0" aria-label="Card in the lecture"></div>
+  <div class="ends"><span>0:00</span><span>Each mark is a card, placed where it was said. Pick any.</span><span>50:17</span></div>
+
+  <h2>What the agent did with this lecture</h2>
+  <p>It took 10 minutes 46 seconds on 28 December 2026.</p>
+  <ol>
+    <li><b>Box</b><span>Found the new recording in the Inbox folder and downloaded it.</span></li>
+    <li><b>Deepgram</b><span>Turned 50 minutes of speech into 6,988 words, each with its time. Mixed Hindi and English works too.</span></li>
+    <li><b>Gemini</b><span>Proposed cards, each with a quote to back it up.</span></li>
+    <li><b>Quote check</b><span>Looked up every quote in the transcript. A card whose quote is not there is thrown away.</span></li>
+    <li><b>Clips</b><span>Cut 10 to 15 seconds of the recording for each of the 52 cards.</span></li>
+    <li><b>Box again</b><span>Put the finished deck in the Decks folder, ready for Anki and AnkiDroid.</span></li>
+  </ol>
+
+  <h2>No API keys on the machine</h2>
+  <p>The agent reaches Box, Deepgram and Gemini through Sprites connectors, so there is no key on the Sprite to leak. It sleeps when there is no work, and a schedule wakes it to look for new lectures.</p>
+</main>
+<footer>
+  <p>Built for Fly.io Hack-mas 2026 with Box and Deepgram, by an AnkiDroid contributor.</p>
+  <p>Lecture audio and quotes: <a href="https://ocw.mit.edu/6-006S20">MIT OpenCourseWare, 6.006 Introduction to Algorithms, Spring 2020</a>, Lecture 2. Instructors: Erik Demaine, Jason Ku, Justin Solomon. Cut into short clips and made into cards here, and shared under the same license, <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>. MIT does not endorse this project.</p>
+</footer>
+<script>
+const $ = id => document.getElementById(id), LENGTH = 3017.5;
+let cards = [], now = 0, sound = null, wanted = 0;
+
+function stop() { wanted++; if (sound) { sound.pause(); URL.revokeObjectURL(sound.src); sound = null; } $("play").textContent = "Play the clip"; }
+
+function show(i, open = false) {
+  stop();
+  now = (i + cards.length) % cards.length;
+  const c = cards[now];
+  $("count").textContent = `Card ${now + 1} of ${cards.length}`;
+  $("where").textContent = `Said at ${c.where}`;
+  $("front").innerHTML = open && c.cloze ? c.back : c.front;
+  $("back").innerHTML = c.cloze ? c.extra : c.back;
+  $("back").hidden = !open || !$("back").innerHTML;
+  $("said").textContent = `“${c.quote}”`;
+  $("said").hidden = $("play").hidden = !open;
+  $("flip").hidden = open;
+  document.querySelectorAll(".tick").forEach((t, n) => t.classList.toggle("on", n === now));
+  const t = $("track");
+  t.setAttribute("aria-valuemin", 1); t.setAttribute("aria-valuemax", cards.length);
+  t.setAttribute("aria-valuenow", now + 1); t.setAttribute("aria-valuetext", `Card ${now + 1}, said at ${c.where}`);
+}
+
+async function play() {
+  if (sound) return stop();
+  stop();
+  const mine = wanted;
+  $("play").textContent = "Loading";
+  try {
+    const r = await fetch("clips/" + cards[now].clip);
+    if (!r.ok) throw 0;
+    const url = URL.createObjectURL(await r.blob());
+    if (mine !== wanted) return URL.revokeObjectURL(url);
+    sound = new Audio(url);
+    sound.onended = stop;
+    await sound.play();
+    $("play").textContent = "Stop";
+  } catch { if (mine === wanted) { stop(); $("play").textContent = "Clip did not play. Try again"; } }
+}
+
+$("flip").onclick = () => { show(now, true); $("play").focus(); };
+$("play").onclick = play;
+$("prev").onclick = () => show(now - 1);
+$("next").onclick = () => show(now + 1);
+$("track").onclick = e => {
+  const box = $("track").getBoundingClientRect(), at = (e.clientX - box.left) / box.width * LENGTH;
+  show(cards.reduce((best, c, i) => Math.abs(c.at - at) < Math.abs(cards[best].at - at) ? i : best, 0));
+};
+$("track").onkeydown = e => {
+  const step = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key];
+  if (step) { e.preventDefault(); show(now + step); }
+};
+fetch("cards.json").then(r => r.json()).then(all => {
+  cards = all;
+  for (const c of cards) { const t = document.createElement("i"); t.className = "tick"; t.style.left = c.at / LENGTH * 100 + "%"; $("track").append(t); }
+  show(Math.max(0, cards.findIndex(c => c.where === "41:34")));
+}).catch(() => { $("count").textContent = "The cards did not load. Refresh the page."; });
+</script>
+</body>
+</html>
