@@ -1,27 +1,69 @@
+<div align="center">
+
+<img src="site/icon.svg" width="76" alt="">
+
 # LectureDeck
 
-Turn a lecture into flashcards that play your lecturer's own voice.
+**Turn a lecture into flashcards that play your lecturer's own voice.**
 
-Open the page, choose a recording or your notes, and study the cards right there or take them to Anki. No account and nothing to install.
+![Fly.io Sprites](https://img.shields.io/badge/Runs_on-Fly.io_Sprites-2456f6?style=flat-square) ![Box](https://img.shields.io/badge/Files-Box-2456f6?style=flat-square) ![Deepgram](https://img.shields.io/badge/Speech-Deepgram-2456f6?style=flat-square) ![Gemini](https://img.shields.io/badge/Cards-Gemini-2456f6?style=flat-square) ![Anki](https://img.shields.io/badge/Export-Anki-2456f6?style=flat-square)
 
-LectureDeck is an agent on a [Fly.io Sprite](https://fly.io/sprites), built for Fly.io Hack-mas 2026 by an AnkiDroid contributor.
+[How it works](#how-it-works) · [System design](#system-design) · [Set up your own](#set-up-your-own) · [Limits](#limits)
 
-- **Hear it again.** Each card from a recording has the exact quote, its time, and a 10 to 15 second clip.
-- **No quote, no card.** The agent looks for each card's quote in the transcript and throws the card away if it is not there.
-- **Hindi and English in one sentence are fine.** Deepgram transcribes mixed speech.
-- **No API keys on the Sprite.** Box, Deepgram and Gemini are all called through Sprites connectors.
-- **Two ways in.** Use the web page, or drop files into a Box folder and find the decks in Box.
+<img src="docs/hero.png" alt="LectureDeck on a computer, ready for a file, and on a phone, playing the clip behind a flashcard">
+
+</div>
+
+A 50 minute lecture is easy to record and hard to go back to. LectureDeck listens to it for you, writes the cards, and puts the matching few seconds of audio behind each one. There is no account to make and nothing to install.
+
+Built for [Fly.io Hack-mas 2026](https://fly.io/hackmas/) by an AnkiDroid contributor.
+
+## How it works
+
+### 1. Drop in a lecture
+
+Choose a recording, a video, a PDF or a text file. If the connection breaks, the upload continues from where it stopped. The page shows each step as it happens, and you can close it and come back.
+
+<img src="docs/progress.png" alt="Progress page: upload and sound are done, the agent is listening to the lecture, writing cards and cutting clips come next">
+
+### 2. Study, and hear it again
+
+Each card from a recording has the lecturer's exact words and a 10 to 15 second clip of that moment. The agent looks for every quote in the transcript. **No quote, no card.**
+
+Mixed Hindi and English is fine too: Deepgram transcribes both in the same sentence.
+
+<img src="docs/card.png" alt="An open flashcard with the answer highlighted, the clip playing, and the lecturer's quote below it">
+
+### 3. Keep it in Anki
+
+Study in the browser, or download the deck with its clips inside. The page explains how to open it on Android, a computer or an iPhone. Importing a newer version of the same deck updates your cards instead of doubling them.
+
+<img src="docs/anki.png" alt="Download deck button with steps for Android, computer and iPhone">
+
+> [!TIP]
+> Prefer folders? Drop files into a Box folder instead, and the finished decks appear in Box.
 
 ## System design
 
+```mermaid
+flowchart TB
+    web["Browser upload"] --> jobs
+    inbox["Box Inbox"] --> jobs
+    subgraph sprite["Fly.io Sprite"]
+        jobs[("Job queue in SQLite")] --> sound["Prepare the sound with ffmpeg"]
+        sound --> text["Transcript"]
+        text --> cards["Write cards, 4 parts at once"]
+        cards --> check{"Quote in transcript?"}
+        check -- no --> drop["Card thrown away"]
+        check -- yes --> deck["Cut clips, build deck"]
+    end
+    text <-- gateway --> dg["Deepgram"]
+    cards <-- gateway --> gm["Gemini"]
+    deck --> out["Study or download"]
+    deck -- gateway --> box["Copy in Box"]
 ```
- Browser ── upload in 4 MB parts ──┐
-                                   ├─> job store ─> queue ─> 2 workers ─> deck ready ─> study or download
- Box Inbox ── checked on a timer ──┘   (SQLite)                 │                  └─> copy to Box
-                                                                │
-        ffmpeg ─> Deepgram ─> Gemini, up to 4 parts at once ─> quote check ─> clips
-                          every outside call goes through the Sprites gateway, which holds the keys
-```
+
+Box, Deepgram and Gemini are called through **Sprites connectors**. The gateway adds the keys, so there are none on the machine to leak.
 
 | Problem | What the design does |
 | --- | --- |
@@ -37,6 +79,9 @@ LectureDeck is an agent on a [Fly.io Sprite](https://fly.io/sprites), built for 
 | An idle machine costs money | The Sprite sleeps. It takes a keep-awake lease only while there is work, and a schedule wakes it to check Box |
 | Status and control pages | They are on a second port that is not reachable from the web |
 
+<details>
+<summary><b>Where things are in the code</b></summary>
+
 ```
 agent/
   web.py         pages and API for the browser
@@ -47,6 +92,8 @@ agent/
 site/            the web app, plain HTML, CSS and JavaScript
 prompts/cards.md
 ```
+
+</details>
 
 ## Set up your own
 
@@ -69,6 +116,9 @@ prompts/cards.md
 
 **Inside the Sprite:** `curl localhost:8081/status` lists all jobs. `curl localhost:8081/scan?retry=1` also retries failed Box lectures.
 
+<details>
+<summary><b>Settings</b></summary>
+
 | Variable | Default |
 | --- | --- |
 | `VISITOR_HOURS_PER_DAY`, `TOTAL_HOURS_PER_DAY` | `4`, `12` hours of audio |
@@ -78,6 +128,8 @@ prompts/cards.md
 | `GEMINI_LAST_RESORT` | `gemini-3.5-flash-lite`, asked only when the others stay busy |
 | `GEMINI_THINKING` | `MEDIUM` |
 | `POLL_SECONDS` | `60`, while the Sprite is awake |
+
+</details>
 
 ## Limits
 
@@ -89,7 +141,7 @@ prompts/cards.md
 
 ## Sample lecture
 
-The cards and clips in `site/` come from [MIT OpenCourseWare 6.006, Spring 2020](https://ocw.mit.edu/6-006S20), Lecture 2, by Erik Demaine, Jason Ku and Justin Solomon. They were cut and adapted here, and stay under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). `scripts/build_site.py` fills the sample from another deck.
+The sample cards and clips in `site/`, also seen in the pictures above, come from [MIT OpenCourseWare 6.006, Spring 2020](https://ocw.mit.edu/6-006S20), Lecture 2, by Erik Demaine, Jason Ku and Justin Solomon. They were cut and adapted here, and stay under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). `scripts/build_site.py` fills the sample from another deck.
 
 ## Tests
 
