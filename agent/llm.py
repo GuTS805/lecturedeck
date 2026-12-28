@@ -14,15 +14,17 @@ from .gateway import GatewayError
 
 log = logging.getLogger("lecturedeck.llm")
 
-MODELS = os.environ.get("GEMINI_MODELS", "gemini-4-hydrogen,gemini-helium,gemini-3.5-flash-lite").split(",")
+MODELS = os.environ.get("GEMINI_MODELS", "gemini-4-hydrogen,gemini-helium").split(",")
+# Writes weaker cards, so it is asked only after the others were busy several times.
+LAST_RESORT = os.environ.get("GEMINI_LAST_RESORT", "gemini-3.5-flash-lite").split(",")
 # The models' own default is "high", which risks the gateway's 120 second timeout.
 THINKING = os.environ.get("GEMINI_THINKING", "MEDIUM")
-TIMEOUT, HEDGE_AFTER, ROUNDS = 100, 25, 3
+TIMEOUT, HEDGE_AFTER, ROUNDS, GOOD_ROUNDS = 100, 25, 5, 3
 
 
 def generate(gateway, body):
     for attempt in range(ROUNDS):
-        replies, waiting, left = queue.Queue(), 0, list(MODELS)
+        replies, waiting, left = queue.Queue(), 0, MODELS + (LAST_RESORT if attempt >= GOOD_ROUNDS else [])
 
         def ask(model):
             try:
@@ -47,7 +49,7 @@ def generate(gateway, body):
                 return reply
             log.warning("%s did not answer: %s", model, " ".join(str(error).split())[:140])
         if attempt + 1 < ROUNDS:
-            gateway.sleep(20 * (attempt + 1))
+            gateway.sleep(10 * (attempt + 1))
     raise GatewayError("Every Gemini model is busy")
 
 

@@ -74,7 +74,8 @@ prompts/cards.md
 | `VISITOR_HOURS_PER_DAY`, `TOTAL_HOURS_PER_DAY` | `4`, `12` hours of audio |
 | `MAX_LECTURE_HOURS`, `MAX_UPLOAD_MB` | `3`, `1500` |
 | `DEEPGRAM_LANGUAGE` | `multi` (use `hi` for Hindi only) |
-| `GEMINI_MODELS` | `gemini-4-hydrogen,gemini-helium,gemini-3.5-flash-lite`, in this order |
+| `GEMINI_MODELS` | `gemini-4-hydrogen,gemini-helium`, in this order |
+| `GEMINI_LAST_RESORT` | `gemini-3.5-flash-lite`, asked only when the others stay busy |
 | `GEMINI_THINKING` | `MEDIUM` |
 | `POLL_SECONDS` | `60`, while the Sprite is awake |
 

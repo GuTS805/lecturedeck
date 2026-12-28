@@ -254,3 +254,12 @@ def test_lectures_from_the_first_version_are_carried_over(tmp_path):
         state = State(tmp_path / "old.db")
         assert [(j["name"], j["status"], j["archived"]) for j in state.recent()] == [("L1.m4a", "ready", 1)]
         state.db.close()
+
+
+def test_weaker_model_is_the_last_resort(world):
+    fake, pipe, agent, course = world
+    fake.busy_models = ("gemini-4-hydrogen", "gemini-helium")
+    fake.add(course, "L13.txt", (FIXTURES / "notes_sample.txt").read_bytes())
+    assert agent.round() == 1
+    asked = [c.split("/")[-1].split(":")[0] for c in fake.calls if c.startswith("/gemini")]
+    assert asked == ["gemini-4-hydrogen", "gemini-helium"] * 4 + ["gemini-3.5-flash-lite"]
