@@ -87,3 +87,10 @@ def test_broken_json_is_asked_again(segments, monkeypatch):
         return a
     monkeypatch.setattr(cards.llm, "ask_json", ask)
     assert cards.propose(None, "x", segments) == [1]
+
+
+def test_cards_follow_the_lecture_order_without_repeats(segments):
+    late = select([raw(text="OS: {{c1::Banker's algorithm}} avoids deadlock.", quote=segments[4].text)], segments)
+    early = select([raw()], segments)
+    kept, bad = cards.merge([late, early, early])
+    assert [c.segment for c in kept] == [2, 4] and [r for r, _ in bad] == ["duplicate"]

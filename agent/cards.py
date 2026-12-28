@@ -249,7 +249,7 @@ def select(raw, segments):
 
 
 def merge(parts):
-    """Join chunk results and drop repeats across the whole lecture."""
+    """Join chunk results in lecture order and drop repeats across the whole lecture."""
     cards, rejected = [], []
     for kept, bad in parts:
         rejected += bad
@@ -258,6 +258,7 @@ def merge(parts):
                 rejected.append(("duplicate", c.question))
             else:
                 cards.append(c)
+    cards.sort(key=lambda c: (c.segment, c.start or 0))
     return cards, rejected
 
 
