@@ -76,7 +76,7 @@ Box, Deepgram and Gemini are called through **Sprites connectors**. The gateway 
 | Box is down | The person gets the deck anyway. The copy to Box is tried up to six times with longer and longer waits, and only what is missing is sent |
 | Long lectures are slow | Parts of the lecture are written at the same time |
 | An open page could run up a bill | Daily limits in hours, per browser, per connection and in total. Notes count by their length, and the length of a recording is measured again after it is converted |
-| Uploads could fill the disk | Few uploads can be open at once, 2 GB always stay free, and refused files are deleted at once |
+| Uploads could fill the disk | Few uploads can be open at once, per browser, per connection and in total. 2 GB always stay free. Refused files are deleted at once, and those of failed lectures after a day at most |
 | Lectures are personal | A random cookie marks the browser. Anyone else gets "not found", even with the link |
 | Card text comes from an AI | It is only ever added to the page as text, and a content security policy blocks foreign scripts |
 | An idle machine costs money | The Sprite sleeps. It takes a keep-awake lease only while it makes cards or copies them to Box, and a schedule wakes it to look for new files |

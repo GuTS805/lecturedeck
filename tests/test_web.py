@@ -1,4 +1,5 @@
 """The web app over real HTTP, with the stand-in gateway behind it."""
+import io
 import threading
 import time
 import zipfile
@@ -6,8 +7,10 @@ import zipfile
 import pytest
 import requests
 import uvicorn
+from pypdf import PdfWriter
 
 from agent import limits, web
+from agent.errors import CannotUse
 from agent.scheduler import Scheduler
 from conftest import FIXTURES
 from test_pipeline import paid, recording, world  # noqa: F401
@@ -167,6 +170,54 @@ def test_open_uploads_cannot_fill_the_disk(site, monkeypatch):
     monkeypatch.setattr(web, "KEEP_FREE", 10 ** 18)
     assert "out of space" in ask(requests.Session()).json()["error"]
     assert len(pipe.state.uploads()) == 1
+
+
+def test_one_connection_cannot_hold_every_upload(site):
+    _, _, base = site
+    def ask(ip):
+        return requests.post(f"{base}/api/uploads", json={"name": "a.mp3", "size": 9}, headers={"Fly-Client-IP": ip}).status_code
+    assert [ask("1.2.3.4") for _ in range(3)] == [201, 201, 429]
+    assert [ask(f"2001:db8:0:1::{n}") for n in range(1, 4)] == [201, 201, 429]     # the same connection in IPv6
+    assert ask("5.6.7.8") == 201
+
+
+def test_pdf_with_too_many_pages(site, monkeypatch):
+    _, pipe, base = site
+    pdf = PdfWriter()
+    for _ in range(4):
+        pdf.add_blank_page(100, 100)
+    out = io.BytesIO()
+    pdf.write(out)
+    monkeypatch.setattr(web, "MAX_PDF_PAGES", 3)
+    assert "at most 3 pages" in add(base, requests.Session(), "a.pdf", out.getvalue()).json()["error"]
+    monkeypatch.setattr(web, "MAX_PDF_PAGES", 4)
+    assert "almost no text" in add(base, requests.Session(), "a.pdf", out.getvalue()).json()["error"]
+
+
+def test_failed_lectures_do_not_keep_their_files(site, tmp_path, monkeypatch):
+    fake, pipe, base = site
+    me, files = requests.Session(), lambda: list((pipe.home / "uploads").iterdir())
+    def silence(*a):
+        raise CannotUse("We could not hear any speech in this recording.")
+    with monkeypatch.context() as m:
+        m.setattr("agent.pipeline.transcribe.transcribe", silence)
+        lost = add(base, me, "a.m4a", recording(tmp_path)).json()["id"]
+        assert wait(base, me, lost)["status"] == "failed"
+        for _ in range(100):
+            if not files():
+                break
+            time.sleep(0.02)
+        assert not files() and me.post(f"{base}/api/lectures/{lost}/retry").status_code == 409
+
+    fake.busy_models = ("gemini",)
+    job = add(base, me, "a.txt", (FIXTURES / "notes_sample.txt").read_bytes()).json()["id"]
+    assert "try again" in wait(base, me, job)["error"]
+    scheduler = Scheduler(pipe)
+    scheduler.scan()
+    assert len(files()) == 1                                    # another try is still possible
+    pipe.state._run("UPDATE jobs SET updated=updated-90000")
+    scheduler.scan()
+    assert not files() and "add it again" in wait(base, me, job)["error"]
 
 
 def test_header_that_hides_the_real_length(site, tmp_path, monkeypatch):

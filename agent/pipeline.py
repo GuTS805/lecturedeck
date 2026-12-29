@@ -76,6 +76,15 @@ class Pipeline:
         self.upload_path(job).unlink(missing_ok=True)
         self.state.delete(job["id"])
 
+    def expire_upload(self, job):
+        """The original of a failed lecture is kept for one day of new tries, not longer."""
+        path = self.upload_path(job)
+        if path.exists():
+            path.unlink()
+            if not job["error"].startswith("We "):
+                self.state.set(job["id"], error="We could not finish this lecture, and its file is deleted after a day. "
+                                                "Please add it again.")
+
     def new_box_lectures(self):
         """Add a job for every lecture in the Box Inbox that has not been seen before."""
         jobs = []

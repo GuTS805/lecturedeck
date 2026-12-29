@@ -5,10 +5,15 @@ from .errors import CannotUse
 from .transcript import Segment, Word, number
 
 
-def read(path):
+def read(path, most_pages=None):
     if path.suffix.lower() == ".pdf":
         try:
-            pages = [(f"p. {n}", p.extract_text() or "") for n, p in enumerate(PdfReader(path).pages, 1)]
+            found = PdfReader(path).pages
+            if most_pages and len(found) > most_pages:      # counting is quick, reading them all is not
+                raise CannotUse(f"We can take a PDF of at most {most_pages} pages. Please split it into parts.")
+            pages = [(f"p. {n}", p.extract_text() or "") for n, p in enumerate(found, 1)]
+        except CannotUse:
+            raise
         except Exception as e:      # a broken PDF can fail in many ways inside the library
             raise CannotUse("We could not open this PDF. It may be damaged or locked with a password.") from e
     else:

@@ -4,6 +4,7 @@ There are no accounts. A random cookie marks the browser, and a lecture is shown
 only to the browser that added it.
 """
 import hashlib
+import ipaddress
 import logging
 import os
 import secrets
@@ -33,7 +34,8 @@ COOKIE = "lecturedeck"
 MAX_BYTES = int(os.environ.get("MAX_UPLOAD_MB", "1500")) * 1024 * 1024
 MAX_PART = 4 * 1024 * 1024       # small enough to repeat on a weak mobile connection
 MAX_PDF, MAX_TEXT = 20 * 1024 * 1024, 2 * 1024 * 1024
-OPEN_PER_BROWSER, OPEN_IN_TOTAL = 2, 5      # uploads at the same time
+MAX_PDF_PAGES = 300              # read while the browser waits for the reply
+OPEN_PER_BROWSER, OPEN_PER_ADDRESS, OPEN_IN_TOTAL = 2, 2, 5       # uploads at the same time
 ACTIVE, IDLE = 600, 3600                    # seconds since the last part
 KEEP_FREE = 2 * 1024 ** 3                   # disk space that uploads may not touch
 
@@ -50,6 +52,11 @@ def owner(request, needed=True):
 def address(request):
     """A mark for the visitor's connection, or "" when the proxy does not tell. The address itself is not kept."""
     ip = request.headers.get("fly-client-ip") or request.headers.get("x-forwarded-for", "").split(",")[-1].strip()
+    try:
+        if ipaddress.ip_address(ip).version == 6:       # one connection has a whole /64 to pick addresses from
+            ip = str(ipaddress.ip_network(f"{ip}/64", strict=False))
+    except ValueError:
+        pass
     return hashlib.sha256(f"lecturedeck {ip}".encode()).hexdigest()[:16] if ip else ""
 
 
@@ -82,11 +89,14 @@ def create_app(scheduler):
             raise HTTPException(409, "That lecture is not ready for this yet.")
         return job
 
-    def make_room(me, size):
+    def make_room(me, size, where):
         """Keep open uploads few and the disk from filling up."""
         for old in state.uploads(owner=me)[:-(OPEN_PER_BROWSER - 1)]:
             pipeline.drop_upload(old)
         active = [u for u in state.uploads() if u["updated"] > time.time() - ACTIVE]
+        if where and sum(u["address"] == where for u in active) >= OPEN_PER_ADDRESS:
+            raise HTTPException(429, "Other files are being added from your connection right now. "
+                                     "Please try again in a few minutes.")
         if len(active) >= OPEN_IN_TOTAL:
             raise HTTPException(503, "Many people are adding lectures right now. Please try again in a few minutes.")
         need = size + sum(u["size"] for u in active) + KEEP_FREE
@@ -99,7 +109,7 @@ def create_app(scheduler):
 
     def open_upload(me, name, size, where):
         with opening:
-            make_room(me, size)
+            make_room(me, size, where)
             return state.create("web", name, owner=me, address=where, title=safe_name(Path(name).stem.replace("_", " ")),
                                 size=size, status="uploading")
 
@@ -158,7 +168,7 @@ def create_app(scheduler):
 
         try:
             seconds = (audio.speech_seconds(path) if suffix(job["name"]) in AUDIO
-                       else limits.notes_seconds(notes.read(path)))
+                       else limits.notes_seconds(notes.read(path, MAX_PDF_PAGES)))
         except CannotUse as e:
             refuse(415, str(e))
         except (RuntimeError, ValueError):
@@ -196,6 +206,8 @@ def create_app(scheduler):
 
     def retry(request):
         job = mine(request, "failed")
+        if job["error"].startswith("We "):
+            raise HTTPException(409, job["error"])
         state.set(job["id"], status="queued", error="")
         scheduler.add(job["id"])
         return JSONResponse(public(state.get(job["id"])))

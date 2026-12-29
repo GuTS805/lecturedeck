@@ -93,6 +93,9 @@ class State:
         found = self._all("SELECT * FROM jobs WHERE status='uploading' ORDER BY created")
         return [u for u in found if owner in (None, u["owner"]) and (before is None or u["updated"] < before)]
 
+    def failed_on_web(self, before):
+        return self._all("SELECT * FROM jobs WHERE status='failed' AND source='web' AND updated<?", (before,))
+
     def delete(self, job_id):
         self._run("DELETE FROM jobs WHERE id=?", (job_id,))
 

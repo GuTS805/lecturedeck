@@ -91,6 +91,8 @@ class Scheduler:
             except CannotUse as e:
                 log.info("[%s] cannot use: %s", job["name"], e)
                 self.state.set(job_id, status="failed", error=str(e))
+                if job["source"] == "web":      # another try cannot help, so the file has no use
+                    self.pipeline.upload_path(job).unlink(missing_ok=True)
                 return
             except Exception as e:
                 log.exception("[%s] try %d of %d failed", job["name"], attempt, TRIES)
@@ -113,6 +115,8 @@ class Scheduler:
             self.add(job["id"])
         for job in self.state.uploads(before=time.time() - 86400):
             self.pipeline.drop_upload(job)
+        for job in self.state.failed_on_web(before=time.time() - 86400):
+            self.pipeline.expire_upload(job)
         with self.lock:
             busy = set(self.inside)
         for job in self.state.unarchived():

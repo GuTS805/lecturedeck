@@ -118,11 +118,11 @@ function study(root, cards, clipUrl, key) {
   function flip() { open = true; draw(false); choices.lastChild.focus({ preventScroll: true }); }
   function next() { open = false; draw(true); choices.firstChild.focus({ preventScroll: true }); }
   draw(false);
-  if (key === "sample") return hush;
   // The same keys as in Anki. A focused button or link keeps its own Space.
   const keys = e => {
     if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || e.target.closest("input, textarea, summary, a, button.play")) return;
-    if (!line.length) return;
+    // On the home page Space also scrolls, so there the keys wait until the sample has been clicked.
+    if (!line.length || key === "sample" && !root.contains(e.target)) return;
     if (!open && (e.key === " " || e.key === "Enter") && !e.target.closest("button")) { e.preventDefault(); flip(); }
     else if (open && (e.key === "1" || e.key === "2")) { e.preventDefault(); choices.children[e.key - 1].click(); }
   };
